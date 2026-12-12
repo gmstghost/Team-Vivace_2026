@@ -156,8 +156,9 @@ def fetch_snow_now(key, now, stn="108"):
 
 
 def build(items, base, snow_now, place, now):
-    # 오전 8시 이후 발표분이면 내일 아침, 새벽(02·05시) 발표분이면 오늘 아침
-    for_date = base.date() + timedelta(days=1) if base.hour >= 8 else base.date()
+    # 웹앱과 같은 규칙: 받는 시각이 새벽 4시 전이면 오늘 아침, 그 뒤면 내일 아침
+    # (발표 시각으로 정하면 05시 발표분을 아침에 받을 때 이미 지난 오늘 아침이 됨. 단기예보는 모레까지 있어 내일 아침도 들어 있음)
+    for_date = now.date() if now.hour < 4 else now.date() + timedelta(days=1)
     by_time = {}
     for it in items:
         t = datetime.strptime(it["fcstDate"] + it["fcstTime"], "%Y%m%d%H%M").replace(tzinfo=KST)

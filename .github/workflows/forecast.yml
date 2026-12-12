@@ -17,12 +17,19 @@ jobs:
   fetch:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - name: 예보 받기
-        run: python fetch_forecast.py
+        # 공공데이터포털이 가끔 해외 IP 요청을 끊으므로 1분 간격으로 3번까지 다시 시도
+        run: |
+          for i in 1 2 3; do
+            python fetch_forecast.py && exit 0
+            echo "::warning::예보 받기 실패 ($i/3)"
+            [ "$i" = 3 ] || sleep 60
+          done
+          exit 1
         env:
           KMA_KEY: ${{ secrets.KMA_KEY }}
       - name: 바뀌었으면 올리기
@@ -31,4 +38,5 @@ jobs:
           git config user.email "forecast-bot@users.noreply.github.com"
           git add data/forecast.json
           git diff --cached --quiet || git commit -m "예보 갱신 $(date -u +%F)"
+          git pull --rebase --quiet
           git push
