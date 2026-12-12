@@ -22,7 +22,7 @@ trips.csv 형식 (한 줄 = 버스 또는 자가용 한 번 이동)
   data/model.json     웹앱이 읽는 예측표 (js/model.js가 사용)
   data/backtest.json  검증 A/B/C 결과 (발표 모드가 사용)
 
-지연 배율 = 실제 버스 시간 / (평소 버스 시간 × 시간대 비율)
+지연 배율 = 실제 버스 시간 / (평소 버스 시간 x 시간대 비율)
 예측표   = (출근 시간대 여부, 비, 쌓인 눈, 기온) 칸마다 지연 배율의 50%, 90%, 99% 선
 """
 import argparse
@@ -109,6 +109,10 @@ BANDWIDTH = {"precip": 1.5, "snow": 2.0, "temp": 3.0}   # 칸 주변 자료를 �
 DEFAULT_WALK = 10       # 따로 학습하지 않은 노선의 걷기·대기 (분)
 AVG_KMH = {"광역": 32, "기본": 17}   # base를 비워 둔 실제 노선의 맑은 날 평균 속도 (추정용)
 ROUTES_JSON = os.path.join(HERE, "data", "routes.json")
+SECTIONS_JSON = os.path.join(HERE, "data", "bus_sections.json")   # build_bus_trips.py가 만드는 구간별 실제 평균 운행시간
+SECTION_MIN_COVER = 0.8      # 구간 시간이 있는 구간이 노선의 이 비율보다 적으면 거리 비율로 계산
+SECTION_OUTLIER = 4          # 한 구간이 노선 보통 속도로 걸릴 시간의 이 배보다 길면(10분 넘을 때) 이상치로 보고 거리로 채움
+SECTION_MAX_SHIFT = 2        # TOPIS 마지막 순서와 routes.json 정류장 수가 이보다 많이 다르면(노선 개편) 쓰지 않음
 HABIT_Q = 0.9                # 평소 알람 = 맑은 날 10번 중 9번 안 늦는 여유
 BAD_RULE_MIN = 20            # 검증 B(단순 규칙): 눈·비 오면 무조건 20분 일찍
 # 실제 데이터에 그 날씨 자료가 적은 칸(예: 눈 온 날이 없는 달)은 합성 예측표(사전값)와 섞음.
@@ -163,7 +167,67 @@ def apply_api_routes(routes, path=ROUTES_JSON):
         e["base_estimated"] = True
         extra.append(e)
     extra.sort(key=lambda e: (e["region"], e["no"]))
+    attach_sections([r for r in routes if r.get("region")] + extra)
     return extra
+
+
+def attach_sections(routes, path=SECTIONS_JSON):
+    """서울 노선에 정류장 구간별 실제 평균 운행시간(TOPIS)을 붙임.
+    방향마다 t: 첫 정류장부터 걸리는 누적 초 (정류장 수만큼). 웹앱은 고른 두 정류장 사이 버스 시간을
+    base × (t[도착] − t[출발]) ÷ (t_way × 60) 으로 계산 (t_way = 한 방향 평균 운행시간, 분).
+    TOPIS 순서 = 서울 버스 API의 seq이고, routes.json의 방향은 그 목록을 회차 정류장에서 나눈 것이라
+    방향 d의 k번째 정류장 순서 = 1 + (앞 방향들의 정류장 수 − 1의 합) + k.
+    구간 기록이 빠진 곳은 그 노선의 평균 초/km × 거리로 채움. base가 거리 추정이면 t_way로 바꿈
+    (--trips 자료가 충분하면 fit_route_baseline이 다시 잡음)."""
+    if not os.path.exists(path):
+        return
+    with open(path, encoding="utf-8") as f:
+        sections = json.load(f)["routes"]
+    used = skipped = outliers = 0
+    for r in routes:
+        sec = sections.get(str(r.get("route_id"))) if r.get("region") == "seoul" else None
+        dirs = r.get("dirs") or []
+        if not sec or not dirs:
+            continue
+        sec = {int(a): float(v) for a, v in sec}
+        n = sum(len(d["stops"]) for d in dirs) - (len(dirs) - 1)
+        covered = sum(1 for q in range(1, n) if q in sec)
+        if abs(n - (max(sec) + 1)) > SECTION_MAX_SHIFT or covered < SECTION_MIN_COVER * (n - 1):
+            skipped += 1
+            continue
+        # (순서, 구간 km) — 방향마다 정류장 사이 거리
+        legs = []
+        o = 1
+        for d in dirs:
+            st = d["stops"]
+            legs.append([(o + k, max(0.0, float(st[k + 1][1]) - float(st[k][1]))) for k in range(len(st) - 1)])
+            o += len(st) - 1
+        # 노선의 보통 초/km (구간 초/km의 중앙값). 기록 없는 구간은 이 값 × 거리로 채움
+        rates = sorted(sec[q] / k for leg in legs for q, k in leg if q in sec and k >= 0.1)
+        per_km = rates[len(rates) // 2] if rates else 120.0
+        raw_total = 0.0
+        for d, leg in zip(dirs, legs):
+            t = [0.0]
+            for q, k in leg:
+                fill = k * per_km
+                v = sec.get(q, fill)
+                raw_total += v
+                # 한 구간이 10분 넘고 노선 보통 속도의 SECTION_OUTLIER배보다 느리면 이상치
+                # (서울 밖 구간·차고지 대기가 한 구간에 몰린 기록) → 거리로 채움
+                if v > 600 and v > SECTION_OUTLIER * max(fill, 60.0):
+                    v = fill
+                    outliers += 1
+                t.append(t[-1] + v)
+            d["t"] = [int(round(x)) for x in t]
+        # t_way는 이상치까지 넣은 TOPIS 한 방향 시간 (build_bus_trips.py의 ride_min 기준과 같게) →
+        # 구간 시간 = base × 구간 초 ÷ (t_way × 60) 이 '그 구간 실제 평균 × (학습한 base ÷ TOPIS 한 방향)'이 됨
+        r["t_way"] = round(raw_total / len(dirs) / 60, 1)
+        if r.get("base_estimated", True):
+            r["base"] = max(1.0, r["t_way"])
+            r["base_estimated"] = False
+        r["base_source"] = "sections"
+        used += 1
+    print(f"구간 실제 운행시간: 노선 {used:,}개에 붙임 (정류장 순서가 안 맞아 거리로 계산하는 노선 {skipped:,}개, 이상치 구간 {outliers:,}개는 거리로) - {os.path.relpath(path, HERE)}")
 
 
 def group_tables(model_routes):
@@ -192,24 +256,29 @@ def compact_dirs(routes):
                     index[name] = len(names)
                     names.append(name)
                 flat += [index[name], int(round(float(pos) * 100))]
-            out.append({"name": d["name"], "s": flat})
+            o = {"name": d["name"], "s": flat}
+            if d.get("t"):
+                o["t"] = d["t"]   # 첫 정류장부터 누적 초 (구간별 실제 평균 운행시간)
+            out.append(o)
         r["dirs"] = out
     return names
 
 
 # ── js/model.js와 똑같이 동작해야 하는 함수들 ─────────────────
 def hour_ratio(route, hour):
-    """시간대 비율. 키 h의 값은 h시 30분 값으로 보고 사이를 선형 보간."""
-    keys = sorted(int(k) for k in route["hour_ratio"])
+    """시간대 비율. 키 h의 값은 h시 30분 값으로 보고 사이를 선형 보간.
+    노선 값이 없으면 기본값 (js/model.js의 useModel도 default_hour_ratio로 채움)"""
+    table = route.get("hour_ratio") or DEFAULT_HOUR_RATIO
+    keys = sorted(int(k) for k in table)
     x = hour - 0.5
     if x <= keys[0]:
-        return route["hour_ratio"][str(keys[0])]
+        return table[str(keys[0])]
     if x >= keys[-1]:
-        return route["hour_ratio"][str(keys[-1])]
+        return table[str(keys[-1])]
     lo = int(math.floor(x))
     hi = lo + 1
-    a = route["hour_ratio"].get(str(lo), route["hour_ratio"][str(keys[0])])
-    b = route["hour_ratio"].get(str(hi), a)
+    a = table.get(str(lo), table[str(keys[0])])
+    b = table.get(str(hi), a)
     t = x - lo
     return a + (b - a) * t
 
@@ -412,6 +481,18 @@ def fit_table(precip, snow, temp, ratios, prior=None):
     return {q: [round(float(v), 3) for v in tables[q].ravel()] for q in QUANTILES}
 
 
+def habit_from_table(table, hour, precip, snow, temp, fallback):
+    """평소 알람 배율 = 학습한 예측표의 90% 선을 맑은 날 기록(그 시각·기온)마다 읽은 평균.
+    맑은 날 기록의 분위수를 따로 구하면, 자료가 적어 사전값과 섞인 예측표와 어긋나서
+    맑은 날에도 '평소처럼 나가면 지각 확률'이 10%보다 훨씬 높게 나옴 (예: 143번 42%)."""
+    clear = is_clear(precip, snow)
+    if clear.sum() < 30:
+        return fallback
+    rt = {"table": table}
+    return float(np.mean([ratio(rt, str(HABIT_Q), h, p, s, t)
+                          for h, p, s, t in zip(hour[clear], precip[clear], snow[clear], temp[clear])]))
+
+
 def train_groups(rows_by_id, routes, priors):
     """실제 데이터: 노선 종류(간선·지선·마을·광역·순환)마다 그 종류 모든 노선의 자료로 예측표를 학습.
     배율 = 걸린 시간 ÷ (그 노선 base × 시간대 비율). base는 실제 자료로 다시 잡은 노선만 씀.
@@ -441,8 +522,7 @@ def train_groups(rows_by_id, routes, priors):
         rush = (a["hour"] >= RUSH[0]) & (a["hour"] < RUSH[1])
         table = {band: fit_table(a["precip"][sel], a["snow"][sel], a["temp"][sel], a["ratios"][sel], prior["table"][band])
                  for band, sel in (("rush", rush), ("other", ~rush))}
-        clear = is_clear(a["precip"], a["snow"])
-        habit = float(np.quantile(a["ratios"][clear], HABIT_Q)) if clear.sum() >= 30 else prior["habit_ratio"]
+        habit = habit_from_table(table, a["hour"], a["precip"], a["snow"], a["temp"], prior["habit_ratio"])
         groups[name] = {"table": table, "habit_ratio": round(habit, 3), "routes": b["routes"],
                         "n_trips": int(len(a["ratios"])), "real": True}
         print(f"  종류 {name}: 노선 {b['routes']:,}개 · 자료 {len(a['ratios']):,}건 · habit_ratio {habit:.3f}")
@@ -465,15 +545,14 @@ def train(rows_by_route, routes=None, priors=None):
         hr = np.array([hour_ratio(r, h) for h in hour])
         ratios = ride / (r["base"] * hr)
 
-        clear = is_clear(precip, snow)
-        habit = float(np.quantile(ratios[clear], HABIT_Q)) if clear.sum() >= 30 else 1.1
         rush = (hour >= RUSH[0]) & (hour < RUSH[1])
         table = {}
         for band, sel in (("rush", rush), ("other", ~rush)):
             prior = (priors or {}).get(r["id"])
             table[band] = fit_table(precip[sel], snow[sel], temp[sel], ratios[sel], prior[band] if prior else None)
+        habit = habit_from_table(table, hour, precip, snow, temp, 1.1)
 
-        route_out = {k: r[k] for k in ("id", "type", "name", "from", "to", "walk", "base", "hour_ratio", "alt", "dirs", "km") if k in r}
+        route_out = {k: r[k] for k in ("id", "type", "name", "from", "to", "walk", "base", "hour_ratio", "alt", "dirs", "km", "t_way", "base_source") if k in r}
         route_out["base_estimated"] = r.get("base_estimated", False)
         for k in ("type_name", "region", "route_id"):
             if r.get(k):

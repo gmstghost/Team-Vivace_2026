@@ -26,7 +26,7 @@
     extremeShift: 90,      // 90분 넘게 당기면 대체 경로·이동 미루기 제안
     altRatio: 1.15,        // 지연 배율이 이보다 클 때만 대체 경로 제안
     altGain: 3,            // 대체 경로로 3분 이상 더 잘 수 있을 때만
-    staleHours: 6,         // 예보 발표 후 6시간이 지나면 없는 것으로 처리
+    staleHours: 6,         // 예보 발표 후 6시간이 지나면 '오래된 예보'로 표시 (계산은 새 예보가 올 때까지 마지막 예보로)
   };
   const CLEAR = { precip: 0, snow: 0, temp: 5 };
 
@@ -64,7 +64,10 @@
   //   {name:'○○ 방면', s:[이름 번호, 위치×100, ...]}  ← train_model.py가 만드는 압축 형식 (이름은 model.stop_names)
   //   {name:'○○ 방면', stops:[[정류장 이름, 위치], ...]} ← 풀어 쓴 형식
   //   위치는 실제 노선(fetch_routes.py)이면 첫 정류장부터 km, 예시 노선이면 분.
-  //   구간 버스 시간 = base × (도착 위치 − 출발 위치) / (km 또는 그 방향 마지막 위치)
+  //   t:[누적 초, ...]가 있으면(서울 노선, TOPIS 구간별 실제 평균 운행시간 — train_model.py attach_sections)
+  //     구간 버스 시간 = base × (t[도착] − t[출발]) / (t_way × 60)
+  //   없으면 거리 비율로
+  //     구간 버스 시간 = base × (도착 위치 − 출발 위치) / (km 또는 그 방향 마지막 위치)
   /** 노선의 방향별 정류장 [{name, stops:[{name, pos}]}] (옛 model.json의 stops·from·to도 읽음). 한 번 풀면 기억함 */
   function dirsOf(rt) {
     if (rt._dirs) return rt._dirs;
@@ -73,10 +76,11 @@
     let out;
     if (Array.isArray(rt.dirs) && rt.dirs.length) {
       out = rt.dirs.map(d => {
-        if (!d.s) return { name: d.name || '', stops: mk(d.stops) };
+        const t = Array.isArray(d.t) ? d.t : null;
+        if (!d.s) return { name: d.name || '', stops: mk(d.stops), t };
         const stops = [];
         for (let i = 0; i < d.s.length; i += 2) stops.push({ name: names[d.s[i]], pos: d.s[i + 1] / 100 });
-        return { name: d.name || '', stops };
+        return { name: d.name || '', stops, t: t && t.length === stops.length ? t : null };
       });
     } else if (Array.isArray(rt.stops) && rt.stops.length >= 2) out = [{ name: '', stops: mk(rt.stops) }];
     else out = [{ name: '', stops: [{ name: rt.from, pos: 0 }, { name: rt.to, pos: rt.base }] }];
@@ -130,7 +134,8 @@
   }
   /** from → to를 순서대로 지나는 노선마다 그 구간만 떼어 낸 노선 객체 (한 노선에 두 방향이 다 맞으면 짧은 쪽).
    *  예측표·시간대 비율·habit_ratio는 노선 것을 그대로 쓰고,
-   *  버스 시간(base)과 지하철 시간은 구간 비율만큼 줄입니다. */
+   *  버스 시간(base)과 지하철 시간은 구간 비율만큼 줄입니다.
+   *  구간 비율은 실제 구간 운행시간(t)이 있으면 그 시간 비율, 없으면 거리 비율 (timed로 구분). */
   function routesBetween(from, to) {
     const best = new Map();   // ri → {d, i, j, frac}
     for (const { ri, di, k: i } of stopIndex().get(from) || []) {
@@ -138,17 +143,19 @@
       let j = -1;
       for (let x = i + 1; x < d.stops.length; x++) if (d.stops[x].name === to) { j = x; break; }
       if (j < 0) continue;
-      const denom = +rt.km || d.stops[d.stops.length - 1].pos || 1;
-      const frac = Math.max(0, d.stops[j].pos - d.stops[i].pos) / denom;
+      const timed = !!(d.t && +rt.t_way > 0);
+      const frac = timed
+        ? Math.max(0, d.t[j] - d.t[i]) / (rt.t_way * 60)
+        : Math.max(0, d.stops[j].pos - d.stops[i].pos) / (+rt.km || d.stops[d.stops.length - 1].pos || 1);
       const cur = best.get(ri);
-      if (!cur || frac < cur.frac) best.set(ri, { d, i, j, frac });
+      if (!cur || frac < cur.frac) best.set(ri, { d, i, j, frac, timed });
     }
     const out = [];
-    for (const [ri, { d, i, j, frac }] of best) {
+    for (const [ri, { d, i, j, frac, timed }] of best) {
       const rt = MODEL.routes[ri];
       const seg = Object.assign({}, rt, {
         base: Math.max(1, Math.round(rt.base * frac * 10) / 10),
-        from, to, routeFrom: rt.from, routeTo: rt.to, dir: d.name, stopCount: j - i, fraction: frac,
+        from, to, routeFrom: rt.from, routeTo: rt.to, dir: d.name, stopCount: j - i, fraction: frac, timed,
       });
       if (rt.alt) seg.alt = Object.assign({}, rt.alt, { ride: Math.max(1, Math.round(rt.alt.ride * frac)) });
       out.push(seg);

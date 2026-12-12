@@ -30,6 +30,7 @@
 결과
   data/bus_trips.csv   train_model.py의 trips.csv 형식
   data/bus_trips.json  출처·기간·노선 수
+  data/bus_sections.json  노선별 정류장 구간 평균 운행시간 (웹앱의 구간 버스 시간)
   다음: python train_model.py --trips data/bus_trips.csv
 """
 import argparse
@@ -40,7 +41,7 @@ import os
 import statistics
 import sys
 import zipfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -53,7 +54,8 @@ RATIO_RANGE = (0.4, 4)   # 이 밖의 배율은 기록 오류로 보고 버림
 
 # 열 이름 (공백·밑줄을 뺀 이름으로 비교)
 COLS = {"date": ["기준날짜", "기준일자", "날짜", "일자"], "route": ["노선id", "노선아이디"],
-        "from": ["출발정류장id"], "to": ["도착정류장id"], "day": ["운행시간"]}
+        "from": ["출발정류장id"], "to": ["도착정류장id"], "day": ["운행시간"],
+        "fseq": ["출발정류장순서"], "tseq": ["도착정류장순서"]}
 MASTER = {"route": ["노선id"], "name": ["노선명칭", "노선명"], "type": ["노선유형"]}
 
 
@@ -95,8 +97,9 @@ def column_map(header, cols):
     return out
 
 
-def section_rows(files):
-    """구간 파일의 줄마다 (date, route, from, to, day, hours[24]) — 구간 파일이 아니면 건너뜀"""
+def section_rows(files, seqs=None):
+    """구간 파일의 줄마다 (date, route, from, to, day, hours[24]) — 구간 파일이 아니면 건너뜀.
+    seqs(dict)를 주면 (route, from, to) → Counter{(출발 순서, 도착 순서): 줄 수}를 채움"""
     for name, opener in files:
         f = text_stream(opener)
         r = csv.reader(f)
@@ -118,6 +121,12 @@ def section_rows(files):
                 day = float(row[cm["day"]] or 0) if cm["day"] is not None else 0.0
             except (ValueError, IndexError):
                 continue
+            if seqs is not None and cm["fseq"] is not None and cm["tseq"] is not None:
+                try:
+                    sq = (int(row[cm["fseq"]]), int(row[cm["tseq"]]))
+                    seqs.setdefault((row[cm["route"]].strip(), row[cm["from"]].strip(), row[cm["to"]].strip()), Counter())[sq] += 1
+                except (ValueError, IndexError):
+                    pass
             yield f"{d[:4]}-{d[4:6]}-{d[6:8]}", row[cm["route"]].strip(), row[cm["from"]].strip(), row[cm["to"]].strip(), day, hours
         f.close()
 
@@ -137,6 +146,33 @@ def read_master(files):
                 out[row[cm["route"]].strip()] = (row[cm["name"]].strip(), row[cm["type"]].strip())
         f.close()
     return out
+
+
+def write_sections(ref, seqs, path):
+    """노선마다 정류장 구간별 실제 평균 운행시간(초) → data/bus_sections.json.
+    train_model.py가 data/routes.json의 정류장 순서에 맞춰 붙이고, 웹앱(js/model.js)이
+    고른 두 정류장 사이 버스 시간을 이 구간 시간의 합으로 계산함(거리 비율 대신)."""
+    by_route = defaultdict(dict)
+    for (route, a, b), sec in ref.items():
+        c = seqs.get((route, a, b))
+        if not c:
+            continue
+        (fs, ts), _ = c.most_common(1)[0]
+        if ts != fs + 1:
+            continue
+        cur = by_route[route].get(fs)
+        if cur is None or sec < cur:   # 같은 순서에 두 구간(노선 개편)이면 짧은 쪽
+            by_route[route][fs] = round(sec, 1)
+    out = {
+        "source": "서울시 노선별 정류장 구간별 평균 운행시간 (TOPIS, OA-21217)",
+        "value": "구간(출발 순서 → 다음 순서)마다 일별 평균 운행시간의 중앙값, 초",
+        "built_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        # 노선 ID → [[출발 정류장 순서, 초], ...]  (순서는 서울 버스 API getStaionByRoute의 seq와 같음)
+        "routes": {r: [[fs, v[fs]] for fs in sorted(v)] for r, v in sorted(by_route.items())},
+    }
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False, separators=(",", ":"))
+    print(f"  구간 시간: 노선 {len(out['routes']):,}개 · 구간 {sum(len(v) for v in out['routes'].values()):,}개 → {path}")
 
 
 def main():
@@ -159,7 +195,8 @@ def main():
     # 1) 구간마다 기준 시간 (하루 평균 운행시간들의 중앙값)
     print("1/2 구간 기준 시간")
     daily = defaultdict(list)
-    for date, route, a, b, day, hours in section_rows(files):
+    seqs = {}
+    for date, route, a, b, day, hours in section_rows(files, seqs):
         if day <= 0:
             nz = [x for x in hours if x > 0]
             day = sum(nz) / len(nz) if nz else 0
@@ -169,6 +206,7 @@ def main():
         raise SystemExit("구간별 운행시간 파일을 못 찾았어요 (머리글에 기준_날짜·노선_ID·출발_정류장_ID·운행시간_00시~23시가 있어야 함)")
     ref = {k: statistics.median(v) for k, v in daily.items()}
     del daily
+    write_sections(ref, seqs, os.path.join(os.path.dirname(os.path.abspath(args.out)), "bus_sections.json"))
     route_ref = defaultdict(float)
     for (route, _, _), v in ref.items():
         route_ref[route] += v

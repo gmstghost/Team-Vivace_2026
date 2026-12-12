@@ -131,11 +131,32 @@
       return { w: d.w, hours: null, demo: true, label: '직접 고른 날씨', note: '시연용으로 직접 고른 날씨' };
     }
     const fc = S.forecast;
-    if (fc && MBI.isFresh(fc)) {
-      return { w: fc.hours, hours: fc.hours, demo: false, fc, note: '기상청 단기예보 · ' + issuedLabel(fc.issued) + ' 발표 · ' + fc.place };
+    // 예보가 오래돼도(발표 후 6시간 넘게) 새 예보가 올 때까지 마지막 예보로 계산하고, 홈에 오래된 예보라고 알림
+    if (fc && fc.hours && Object.keys(fc.hours).length) {
+      const old = !MBI.isFresh(fc);
+      return { w: fc.hours, hours: fc.hours, demo: false, fc, old, ageH: forecastAge(fc),
+        note: '기상청 단기예보 · ' + issuedLabel(fc.issued) + ' 발표 · ' + fc.place + (old ? ' · 마지막으로 받은 예보' : '') };
     }
     return { w: null, hours: null, demo: false, fc, stale: true };
   }
+  /** 예보 발표 후 지난 시간(시간 단위, 모르면 null) */
+  function forecastAge(fc) {
+    const t = new Date(String(fc.issued || '').replace(' ', 'T') + ':00+09:00');
+    return isNaN(t) ? null : Math.max(0, (Date.now() - t) / 3600000);
+  }
+  /** 예보가 오래됐을 때 홈 맨 위 알림 */
+  function oldForecastNotice(src) {
+    if (!src.old) return '';
+    const age = src.ageH != null ? ` (${src.ageH < 48 ? Math.floor(src.ageH) + '시간' : Math.floor(src.ageH / 24) + '일'} 전)` : '';
+    const day = src.fc.for_date ? new Date(src.fc.for_date + 'T00:00:00') : null;
+    const target = targetDate(src);
+    const other = day && day.toDateString() !== target.toDateString();
+    return notice('warn', '마지막으로 받은 예보로 계산했어요',
+      `${esc(issuedLabel(src.fc.issued))} 발표 예보예요${age}.` +
+      (other ? ` ${day.getMonth() + 1}월 ${day.getDate()}일 아침 날씨라 ${dayWord(target)} 아침과 다를 수 있어요.` : '') +
+      ' 새 예보를 받으면 알람이 바뀔 수 있어요.');
+  }
+
   function scenarioName(id) {
     const s = SCENARIOS.find(x => x.id === id);
     return s ? s.name : id;
@@ -159,7 +180,8 @@
     return m ? `${+m[3]}일 ${+m[4]}시` : String(s || '');
   }
   function targetDate(src) {
-    if (src.fc && !src.demo && !src.stale && src.fc.for_date) return new Date(src.fc.for_date + 'T00:00:00');
+    // 새 예보면 그 예보의 날짜. 오래된 예보를 대신 쓰는 중이면 평소처럼 다음 아침(예보 날짜와 다르면 홈 알림에 적음)
+    if (src.fc && !src.demo && !src.stale && !src.old && src.fc.for_date) return new Date(src.fc.for_date + 'T00:00:00');
     const d = new Date();
     if (d.getHours() >= 4) d.setDate(d.getDate() + 1);   // 새벽 4시 전이면 '오늘 아침'
     return d;
@@ -260,7 +282,7 @@
         <button class="btn-alarm" data-act="set-alarm">알람 맞추기</button>
         ${stateLine}
       </section>
-      ${switchNotice(t)}${homeNotices(r, src, t)}
+      ${oldForecastNotice(src)}${switchNotice(t)}${homeNotices(r, src, t)}
       ${weatherSection(r, src, day)}
       <section class="section">
         <h2 class="section-title">출근 정보</h2>
@@ -316,7 +338,7 @@
   function homeNotices(r, src, t) {
     if (r.status === 'no-forecast') {
       const body = src.fc
-        ? `마지막 예보가 ${esc(issuedLabel(src.fc.issued))} 발표라 6시간이 넘었어요. 새 예보를 받을 때까지 평소 알람을 보여 줘요.`
+        ? `받은 예보(${esc(issuedLabel(src.fc.issued))} 발표)에 시간별 날씨가 없어요. 새 예보를 받을 때까지 평소 알람을 보여 줘요.`
         : '인터넷 연결을 확인해 주세요. 새 예보를 받을 때까지 평소 알람을 보여 줘요.';
       return notice('warn', '예보를 못 받았어요', body);
     }
@@ -740,7 +762,7 @@ ${t.cands.length > 1 ? `
     if (!t) return '<p class="help">이 두 정류장을 잇는 버스가 없어요.</p>';
     const SHOW = 5;
     const sorted = t.cands.slice().sort((a, b) => (a.rt.id === t.rt.id ? -1 : b.rt.id === t.rt.id ? 1 : b.r.alarm - a.r.alarm));
-    const list = sorted.slice(0, SHOW).map(c => `<li>${chip(c.rt)}<span>${esc(c.rt.type_name || c.rt.type)}버스${c.rt.dir ? ' ' + esc(c.rt.dir) : ''}, 정류장 ${c.rt.stopCount}개, 맑은 날 버스 ${Math.round(c.rt.base)}분${c.rt.base_estimated ? '(거리로 추정)' : ''} + 걷기·대기 ${c.rt.walk}분${c.rt.id === t.rt.id ? ' <span class="tag">자동 선택</span>' : ''}</span></li>`).join('');
+    const list = sorted.slice(0, SHOW).map(c => `<li>${chip(c.rt)}<span>${esc(c.rt.type_name || c.rt.type)}버스${c.rt.dir ? ' ' + esc(c.rt.dir) : ''}, 정류장 ${c.rt.stopCount}개, 맑은 날 버스 ${Math.round(c.rt.base)}분${c.rt.timed ? '(구간 실제 평균)' : c.rt.base_estimated ? '(거리로 추정)' : ''} + 걷기·대기 ${c.rt.walk}분${c.rt.id === t.rt.id ? ' <span class="tag">자동 선택</span>' : ''}</span></li>`).join('');
     const more = t.cands.length > SHOW ? `<li class="more">그 밖에 ${t.cands.length - SHOW}개 버스</li>` : '';
     const note = t.cands.length > 1
       ? `탈 수 있는 버스 ${t.cands.length}개 중 날씨를 보고 가장 늦게 일어나도 되는 버스를 골라요.`
@@ -994,9 +1016,9 @@ ${t.cands.length > 1 ? `
             })()}</dd></div>
             ${m.car ? `<div><dt>자가용</dt><dd>${carReal() ? '<span class="tag">실제 데이터</span> ' : '<span class="tag warn">합성 데이터</span> '}${esc(m.car.info ? m.car.info.unit_label : '자동차 이동 기록')} <span class="num">${(m.car.n_trips || 0).toLocaleString()}</span>건으로 따로 학습한 예측표${S.backtest && S.backtest.car ? `, <span class="num">${S.backtest.car.n_trips.toLocaleString()}</span>건으로 검증` : ''}${m.car.info ? `<br><span class="small muted">${esc(m.car.info.period)} · ${esc((m.car.info.roads || []).join(', ') || '도시 평균')} · 링크 ${(m.car.info.links || 0).toLocaleString()}개${m.car.info.km ? `, ${m.car.info.km}km` : ''}<br>날씨: ${esc(m.car.info.weather || '')}</span>` : ''}<br><span class="small muted">눈 ${m.car.clear.snow}cm 이상 쌓이면 눈 치우기 ${m.car.clear.snow_min}분(${m.car.clear.heavy_snow}cm 이상 ${m.car.clear.heavy_min}분), ${m.car.clear.frost_temp}° 이하면 성에 제거 ${m.car.clear.frost_min}분</span></dd></div>` : ''}
             <div><dt>정류장</dt><dd>${m.routes.some(r => r.region)
-              ? `서울·경기 버스 API에서 받은 실제 정류장${m.routes.some(r => r.base_estimated) ? '. 버스 시간은 거리로 추정했어요' : ''}`
+              ? `서울·경기 버스 API에서 받은 실제 정류장${m.routes.some(r => r.base_source === 'sections') ? `<br><span class="small muted">버스 시간: 서울 노선 <span class="num">${m.routes.filter(r => r.base_source === 'sections').length.toLocaleString()}</span>개는 TOPIS 정류장 구간별 실제 평균 운행시간${m.routes.some(r => r.base_estimated) ? ', 나머지는 거리로 추정' : ''}</span>` : m.routes.some(r => r.base_estimated) ? '. 버스 시간은 거리로 추정했어요' : ''}`
               : '<span class="tag warn">예시</span> fetch_routes.py로 실제 정류장을 받으면 바뀌어요'}</dd></div>
-            <div><dt>예보</dt><dd>${fc ? `${esc(issuedLabel(fc.issued))} 발표, ${esc(fc.place)}${MBI.isFresh(fc) ? '' : ' (6시간 넘게 지남)'}` : '받지 못함'}</dd></div>
+            <div><dt>예보</dt><dd>${fc ? `${esc(issuedLabel(fc.issued))} 발표, ${esc(fc.place)}${MBI.isFresh(fc) ? '' : ' (6시간 넘게 지남 · 새 예보가 올 때까지 이 예보로 계산)'}` : '받지 못함'}</dd></div>
           </dl>
         </div>
       </section>
