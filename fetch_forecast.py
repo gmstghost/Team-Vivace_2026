@@ -23,6 +23,7 @@ import os
 import re
 import shutil
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -90,14 +91,25 @@ def call(url, params):
     key = params.pop("serviceKey")
     q = "serviceKey=" + encode_key(key) + "&" + urllib.parse.urlencode(params)
     # Python 기본 User-Agent(Python-urllib)를 막는 서버가 있어 이름을 붙임
-    req = urllib.request.Request(url + "?" + q, headers={"User-Agent": "mbi-fetch-forecast", "Accept": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=20) as r:
-            raw = r.read().decode("utf-8")
-    except urllib.error.HTTPError as e:
-        # 서버가 보낸 이유를 보여 줌 (주소에는 인증키가 들어 있어서 출력하지 않음)
-        body = e.read().decode("utf-8", "replace").strip().replace("\n", " ")[:300]
-        raise ApiHttpError(e.code, body or e.reason) from None
+    # 해외 서버(GitHub Actions)에서는 apis.data.go.kr 연결이 자주 시간 초과됨.
+    # 오래 기다리고, 끊기면 잠깐 쉬었다 다시, https가 계속 안 되면 http로도 시도 (포털이 둘 다 받음)
+    tries = [url, url, url.replace("https://", "http://", 1), url.replace("https://", "http://", 1)]
+    raw = None
+    for n, u in enumerate(tries, 1):
+        req = urllib.request.Request(u + "?" + q, headers={"User-Agent": "mbi-fetch-forecast", "Accept": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=45) as r:
+                raw = r.read().decode("utf-8")
+            break
+        except urllib.error.HTTPError as e:
+            # 서버가 보낸 이유를 보여 줌 (주소에는 인증키가 들어 있어서 출력하지 않음)
+            body = e.read().decode("utf-8", "replace").strip().replace("\n", " ")[:300]
+            raise ApiHttpError(e.code, body or e.reason) from None
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            print(f"  연결 실패 {n}/{len(tries)} ({u.split('://')[0]}): {getattr(e, 'reason', e)}", file=sys.stderr)
+            if n == len(tries):
+                raise
+            time.sleep(5 * n)
     try:
         data = json.loads(raw)
     except json.JSONDecodeError:
