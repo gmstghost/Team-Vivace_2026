@@ -1,0 +1,60 @@
+{
+  "issued": "2026-12-12 20:00",
+  "for_date": "2026-12-13",
+  "place": "서울 종로구 (60, 127)",
+  "scenario": {
+    "id": "clear",
+    "name": "맑음"
+  },
+  "snow_now": 0.0,
+  "hours": {
+    "4": {
+      "precip": 0.0,
+      "snow": 0.0,
+      "temp": -3.5,
+      "pop": 0
+    },
+    "5": {
+      "precip": 0.0,
+      "snow": 0.0,
+      "temp": -3.8,
+      "pop": 0
+    },
+    "6": {
+      "precip": 0.0,
+      "snow": 0.0,
+      "temp": -3.6,
+      "pop": 0
+    },
+    "7": {
+      "precip": 0.0,
+      "snow": 0.0,
+      "temp": -2.9,
+      "pop": 0
+    },
+    "8": {
+      "precip": 0.0,
+      "snow": 0.0,
+      "temp": -1.8,
+      "pop": 0
+    },
+    "9": {
+      "precip": 0.0,
+      "snow": 0.0,
+      "temp": -0.4,
+      "pop": 0
+    },
+    "10": {
+      "precip": 0.0,
+      "snow": 0.0,
+      "temp": 1.0,
+      "pop": 0
+    },
+    "11": {
+      "precip": 0.0,
+      "snow": 0.0,
+      "temp": 2.3,
+      "pop": 0
+    }
+  }
+}

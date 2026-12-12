@@ -1,0 +1,46 @@
+{
+  "n_trips": 12000,
+  "n_bad": 2346,
+  "n_severe": 860,
+  "bad_rule": "눈 1cm 이상 쌓였거나 시간당 비 3mm 이상",
+  "severe_rule": "눈 7cm 이상 쌓였거나 시간당 비 10mm 이상",
+  "methods": [
+    {
+      "id": "A",
+      "name": "평소 알람 그대로",
+      "late_rate_bad": 0.671,
+      "late_rate_severe": 0.903,
+      "late_rate_clear": 0.107,
+      "early_min_bad": 0.0,
+      "early_min_mild": 0.0,
+      "early_min_severe": 0.0,
+      "early_min_clear": 0.0
+    },
+    {
+      "id": "B",
+      "name": "눈·비 오면 20분 일찍",
+      "late_rate_bad": 0.103,
+      "late_rate_severe": 0.256,
+      "late_rate_clear": 0.107,
+      "early_min_bad": 20.0,
+      "early_min_mild": 20.0,
+      "early_min_severe": 20.0,
+      "early_min_clear": 0.0
+    },
+    {
+      "id": "C",
+      "name": "몇 분 일찍? (AI)",
+      "late_rate_bad": 0.123,
+      "late_rate_severe": 0.069,
+      "late_rate_clear": 0.104,
+      "early_min_bad": 15.6,
+      "early_min_mild": 6.5,
+      "early_min_severe": 31.3,
+      "early_min_clear": 0.1
+    }
+  ],
+  "synthetic": true,
+  "period": "합성 데이터 (실제 겨울 날씨 비율로 뽑은 검증용 이동 기록)",
+  "created_at": "2026-12-12 16:30",
+  "model_version": "20261212-1630-synthetic"
+}

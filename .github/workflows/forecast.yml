@@ -1,0 +1,32 @@
+# 선택: 매일 밤 기상청 예보를 받아 data/forecast.json을 고쳐 올립니다 (서버 없이 GitHub Pages만으로)
+# 저장소 Settings → Secrets and variables → Actions 에 KMA_KEY(공공데이터포털 인증키)를 넣어야 합니다.
+# 공공데이터포털이 해외 IP(GitHub 서버)를 막으면 실패할 수 있으니, 처음 한 번은 Actions 탭에서 직접 실행해 확인하세요.
+name: 내일 아침 예보 받기
+
+on:
+  schedule:
+    - cron: '35 11 * * *'   # 매일 20:35 (한국 시간) — 20시 발표분
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: 예보 받기
+        run: python fetch_forecast.py
+        env:
+          KMA_KEY: ${{ secrets.KMA_KEY }}
+      - name: 바뀌었으면 올리기
+        run: |
+          git config user.name "forecast-bot"
+          git config user.email "forecast-bot@users.noreply.github.com"
+          git add data/forecast.json
+          git diff --cached --quiet || git commit -m "예보 갱신 $(date -u +%F)"
+          git push
