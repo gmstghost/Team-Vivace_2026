@@ -238,7 +238,7 @@ python fetch_forecast.py --scenario snow  # API 없이 시나리오를 forecast.
 - ASOS 시간자료 서비스는 전날까지만 주는 경우가 있습니다. 오늘 낮에 눈이 왔다면 `--snow-now`로 확인한 값을 넣으세요.
 - 키를 받은 직후에는 바로 안 될 수 있습니다. 끝내 안 되면 시나리오로 시연합니다(화면은 똑같이 동작).
 - 웹앱은 예보 발표 후 6시간이 지나면 "예보를 못 받았어요"를 띄우고 평소 알람을 보여 줍니다.
-- `.github/workflows/forecast.yml`을 쓰면 매일 20:35에 GitHub가 예보를 받아 올립니다(저장소 Secrets에 `KMA_KEY` 필요). 공공데이터포털이 해외 IP를 막으면 실패할 수 있으니 처음 한 번 직접 실행해 확인하세요.
+- `.github/workflows/forecast.yml`을 쓰면 기상청 발표(3시간마다) 35분 뒤마다 GitHub가 예보를 받아 올립니다(저장소 Secrets에 `KMA_KEY` 필요). 공공데이터포털이 해외 IP를 막으면 실패할 수 있으니 처음 한 번 직접 실행해 확인하세요.
 
 ## 발표 시연
 

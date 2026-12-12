@@ -1,11 +1,13 @@
-# 선택: 매일 밤 기상청 예보를 받아 data/forecast.json을 고쳐 올립니다 (서버 없이 GitHub Pages만으로)
+# 선택: 기상청 예보가 나올 때마다(3시간마다) data/forecast.json을 고쳐 올립니다 (서버 없이 GitHub Pages만으로)
 # 저장소 Settings → Secrets and variables → Actions 에 KMA_KEY(공공데이터포털 인증키)를 넣어야 합니다.
 # 공공데이터포털이 해외 IP(GitHub 서버)를 막으면 실패할 수 있으니, 처음 한 번은 Actions 탭에서 직접 실행해 확인하세요.
 name: 내일 아침 예보 받기
 
 on:
   schedule:
-    - cron: '35 11 * * *'   # 매일 20:35 (한국 시간) — 20시 발표분
+    # 기상청 단기예보 발표(02·05·08·11·14·17·20·23시) 35분 뒤마다. 앱은 발표 후 6시간 지난 예보를 버리므로 하루 한 번으로는 부족함.
+    # cron은 UTC로 적는데, 한국 시간에서 9시간을 빼도 같은 시각 묶음이 됨 (예: 한국 20:35 = UTC 11:35)
+    - cron: '35 2,5,8,11,14,17,20,23 * * *'
   workflow_dispatch:
 
 permissions:
