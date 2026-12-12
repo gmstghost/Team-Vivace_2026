@@ -6,6 +6,8 @@
  *   const r = MBI.route('143')
  *   MBI.ratio(r, '0.9', 7.5, {precip: 0.8, snow: 14, temp: -1})
  *   MBI.computeAlarm({arrive: '08:50', prep: 40}, r, forecast.hours)
+ *   MBI.computeTrip({fromStop: '광화문', toStop: '시청', arrive: '08:50', prep: 40}, forecast.hours)
+ *   MBI.computeTrip({travel: 'car', carDrive: 35, carPark: 5, arrive: '08:50', prep: 40}, forecast.hours)
  *
  * 약속
  *   w : 날씨 {precip, snow, temp} 하나, 또는 forecast.json의 hours 객체({"6": {...}, "7": {...}})
@@ -28,15 +30,176 @@
   };
   const CLEAR = { precip: 0, snow: 0, temp: 5 };
 
+  let STOPS = null;   // 정류장 이름 → [{ri: 노선 번호, di: 방향 번호, k: 그 방향에서 몇 번째}]
+
+  /** model.json을 씀. 따로 학습하지 않은 노선(전 노선)은 종류별 평균 예측표와 기본값을 채워 넣음 */
   function useModel(model) {
     if (!model || !model.grid || !Array.isArray(model.routes)) throw new Error('model.json 형식이 아닙니다');
+    const groups = model.groups || {};
+    for (const rt of model.routes) {
+      if (!rt.table) {
+        const g = groups[rt.type] || groups['기본'];
+        if (!g) throw new Error(rt.id + ' 노선에 쓸 예측표가 없습니다');
+        rt.table = g.table;
+        rt.habit_ratio = g.habit_ratio;
+        rt.group = groups[rt.type] ? rt.type : '기본';
+      }
+      if (!rt.hour_ratio) rt.hour_ratio = model.default_hour_ratio;
+      if (rt.walk == null) rt.walk = model.default_walk ?? 10;
+      if (!rt.no) rt.no = String(rt.id);
+    }
     MODEL = model;
+    STOPS = null;
+    NAMES = null;
     return model;
   }
 
   function route(id) {
     if (!MODEL) throw new Error('먼저 MBI.useModel(model)을 호출하세요');
     return MODEL.routes.find(r => r.id === String(id)) || MODEL.routes[0];
+  }
+
+  // ── 정류장 ──────────────────────────────────────────────
+  // model.json 노선의 dirs (방향마다 하나)
+  //   {name:'○○ 방면', s:[이름 번호, 위치×100, ...]}  ← train_model.py가 만드는 압축 형식 (이름은 model.stop_names)
+  //   {name:'○○ 방면', stops:[[정류장 이름, 위치], ...]} ← 풀어 쓴 형식
+  //   위치는 실제 노선(fetch_routes.py)이면 첫 정류장부터 km, 예시 노선이면 분.
+  //   구간 버스 시간 = base × (도착 위치 − 출발 위치) / (km 또는 그 방향 마지막 위치)
+  /** 노선의 방향별 정류장 [{name, stops:[{name, pos}]}] (옛 model.json의 stops·from·to도 읽음). 한 번 풀면 기억함 */
+  function dirsOf(rt) {
+    if (rt._dirs) return rt._dirs;
+    const mk = list => list.map(([name, pos]) => ({ name, pos: +pos }));
+    const names = (MODEL && MODEL.stop_names) || [];
+    let out;
+    if (Array.isArray(rt.dirs) && rt.dirs.length) {
+      out = rt.dirs.map(d => {
+        if (!d.s) return { name: d.name || '', stops: mk(d.stops) };
+        const stops = [];
+        for (let i = 0; i < d.s.length; i += 2) stops.push({ name: names[d.s[i]], pos: d.s[i + 1] / 100 });
+        return { name: d.name || '', stops };
+      });
+    } else if (Array.isArray(rt.stops) && rt.stops.length >= 2) out = [{ name: '', stops: mk(rt.stops) }];
+    else out = [{ name: '', stops: [{ name: rt.from, pos: 0 }, { name: rt.to, pos: rt.base }] }];
+    Object.defineProperty(rt, '_dirs', { value: out, enumerable: false, writable: true });
+    return out;
+  }
+  function stopIndex() {
+    if (STOPS) return STOPS;
+    STOPS = new Map();
+    MODEL.routes.forEach((rt, ri) => dirsOf(rt).forEach((d, di) => d.stops.forEach((s, k) => {
+      if (!STOPS.has(s.name)) STOPS.set(s.name, []);
+      STOPS.get(s.name).push({ ri, di, k });
+    })));
+    return STOPS;
+  }
+  const byKo = new Intl.Collator('ko').compare;   // localeCompare보다 훨씬 빠름 (전 노선이면 정류장 2만 곳 넘음)
+  let NAMES = null;   // 가나다순 정류장 이름 (한 번 정렬해 두고 씀)
+  /** 모든 노선의 정류장 이름 (가나다순, 중복 없음) */
+  function stopNames() {
+    return NAMES || (NAMES = [...stopIndex().keys()].sort(byKo));
+  }
+  /** 그 정류장을 지나는 노선 수 */
+  function routeCount(name) {
+    const occ = stopIndex().get(name);
+    return occ ? new Set(occ.map(o => o.ri)).size : 0;
+  }
+  /** from에서 타서 갈 수 있는 정류장 이름 (가나다순) */
+  function reachableFrom(from) {
+    const set = new Set();
+    for (const { ri, di, k } of stopIndex().get(from) || []) {
+      const st = dirsOf(MODEL.routes[ri])[di].stops;
+      for (let j = k + 1; j < st.length; j++) if (st[j].name !== from) set.add(st[j].name);
+    }
+    return [...set].sort(byKo);
+  }
+  /** 정류장 이름 찾기 (띄어쓰기·대소문자 무시). 같은 이름 > 앞이 같은 이름 > 들어 있는 이름, 그다음 지나는 노선이 많은 순.
+   *  within을 주면 그 이름들 안에서만 찾음 (도착 정류장 고를 때) */
+  function searchStops(query, limit, within) {
+    const norm = v => String(v || '').replace(/\s+/g, '').toLowerCase();
+    const q = norm(query);
+    const pool = within || [...stopIndex().keys()];
+    const hits = [];
+    for (const name of pool) {
+      const n = norm(name);
+      const at = q ? n.indexOf(q) : 0;
+      if (at < 0) continue;
+      hits.push({ name, rank: !q ? 2 : n === q ? 0 : at === 0 ? 1 : 2, count: routeCount(name) });
+    }
+    hits.sort((a, b) => (a.rank - b.rank) || (b.count - a.count) || byKo(a.name, b.name));
+    return hits.slice(0, limit || 20);
+  }
+  /** from → to를 순서대로 지나는 노선마다 그 구간만 떼어 낸 노선 객체 (한 노선에 두 방향이 다 맞으면 짧은 쪽).
+   *  예측표·시간대 비율·habit_ratio는 노선 것을 그대로 쓰고,
+   *  버스 시간(base)과 지하철 시간은 구간 비율만큼 줄입니다. */
+  function routesBetween(from, to) {
+    const best = new Map();   // ri → {d, i, j, frac}
+    for (const { ri, di, k: i } of stopIndex().get(from) || []) {
+      const rt = MODEL.routes[ri], d = dirsOf(rt)[di];
+      let j = -1;
+      for (let x = i + 1; x < d.stops.length; x++) if (d.stops[x].name === to) { j = x; break; }
+      if (j < 0) continue;
+      const denom = +rt.km || d.stops[d.stops.length - 1].pos || 1;
+      const frac = Math.max(0, d.stops[j].pos - d.stops[i].pos) / denom;
+      const cur = best.get(ri);
+      if (!cur || frac < cur.frac) best.set(ri, { d, i, j, frac });
+    }
+    const out = [];
+    for (const [ri, { d, i, j, frac }] of best) {
+      const rt = MODEL.routes[ri];
+      const seg = Object.assign({}, rt, {
+        base: Math.max(1, Math.round(rt.base * frac * 10) / 10),
+        from, to, routeFrom: rt.from, routeTo: rt.to, dir: d.name, stopCount: j - i, fraction: frac,
+      });
+      if (rt.alt) seg.alt = Object.assign({}, rt.alt, { ride: Math.max(1, Math.round(rt.alt.ride * frac)) });
+      out.push(seg);
+    }
+    return out;
+  }
+  // ── 자가용 ──────────────────────────────────────────────
+  // model.json의 car(자동차 이동 기록으로 따로 학습한 예측표)에 사용자가 넣은 시간을 얹은 '노선' 하나.
+  //   carDrive : 평소(맑은 날) 그 시각에 운전하면 걸리는 시간(분)
+  //   carPark  : 주차하고 걸어 들어가는 시간(분) → walk 자리
+  //   base는 carDrive가 평소 출발 시각의 시간대 비율이 들어간 값이라 보고 그만큼 나눠서 잡음
+  const hasCar = () => !!(MODEL && MODEL.car && MODEL.car.table);
+  function carRoute(settings) {
+    if (!hasCar()) return null;
+    const c = MODEL.car;
+    const drive = Math.max(1, +settings.carDrive || 30);
+    const park = Math.max(0, Math.round(+settings.carPark || 0));
+    const arrive = toMin(settings.arrive);
+    const hr = hourRatio(c, (arrive - park - drive) / 60);
+    return Object.assign({}, c, {
+      id: 'car', no: '자가용', base: Math.round(drive / hr * 10) / 10, walk: park, drive,
+      from: settings.carFrom || c.from || '집', to: settings.carTo || c.to || '회사', alt: null, stopCount: 0,
+    });
+  }
+  /** 눈 치우기·성에 제거 시간 (분). model.car.clear 규칙 */
+  function clearMinutes(rt, wx) {
+    const c = rt.clear;
+    if (!c || !wx) return 0;
+    if (wx.snow >= c.heavy_snow) return c.heavy_min;
+    if (wx.snow >= c.snow) return c.snow_min;
+    if (wx.temp <= c.frost_temp) return c.frost_min;
+    return 0;
+  }
+
+  /** 출발·도착 정류장으로 버스를 골라 알람 계산.
+   *  후보마다 computeAlarm을 돌려 가장 늦게 일어나도 되는 버스를 고릅니다
+   *  (같으면 평소 알람이 늦은 버스, 그다음 정류장 수가 적은 버스).
+   *  habit은 맑은 날 기준으로 고른 버스(= 평소에 타는 버스).
+   *  결과: {rt, r, habit, cands:[{rt, r}], switched} 또는 갈 수 있는 버스가 없으면 null */
+  function computeTrip(settings, w) {
+    if (settings.travel === 'car' && hasCar()) {
+      const rt = carRoute(settings), r = computeAlarm(settings, rt, w), c = { rt, r };
+      return { rt, r, habit: c, cands: [c], switched: false };
+    }
+    const segs = routesBetween(settings.fromStop, settings.toStop);
+    if (!segs.length) return null;
+    const cands = segs.map(rt => ({ rt, r: computeAlarm(settings, rt, w) }));
+    const better = key => (a, b) => (b.r[key] - a.r[key]) || (b.r.usualAlarm - a.r.usualAlarm) || (a.rt.stopCount - b.rt.stopCount);
+    const best = cands.slice().sort(better('alarm'))[0];
+    const habit = cands.slice().sort(better('usualAlarm'))[0];
+    return { rt: best.rt, r: best.r, habit, cands, switched: best.rt.id !== habit.rt.id };
   }
 
   // ── 시각 도우미 ─────────────────────────────────────────
@@ -221,7 +384,10 @@
     const noForecast = !w || (isHours(w) && !Object.keys(w).length);
 
     const usual = plan(rt, arrive, prep, 'habit', null);
-    const ai = noForecast ? usual : plan(rt, arrive, prep, q, w);
+    let ai = noForecast ? usual : plan(rt, arrive, prep, q, w);
+    // 자가용: 출발 시각 날씨에 눈이 쌓였거나 추우면 차 눈 치우기·성에 제거 시간만큼 더 일찍
+    const clearAI = noForecast ? 0 : clearMinutes(rt, weatherAt(w, ai.hour));
+    if (clearAI) ai = Object.assign({}, ai, { alarm: ai.alarm - clearAI });
     const aiShift = usual.alarm - ai.alarm;                  // +면 평소보다 일찍
 
     let status, use;
@@ -273,6 +439,8 @@
       extreme: aiShift > RULES.extremeShift,
       notify: status === 'earlier' || status === 'later',
       alt,
+      clear: use === ai ? clearAI : 0,  // 알람에 넣은 눈 치우기·성에 제거 시간 (자가용)
+      clearAI,
     };
   }
 
@@ -286,7 +454,7 @@
   }
 
   const api = {
-    RULES, CLEAR, useModel, route, toMin, fmt, weatherAt, hourRatio,
+    RULES, CLEAR, useModel, hasCar, carRoute, clearMinutes, route, dirsOf, stopNames, routeCount, searchStops, reachableFrom, routesBetween, computeTrip, toMin, fmt, weatherAt, hourRatio,
     ratio, rideMinutes, solveDeparture, lateProbability, lateCurve, computeAlarm, isFresh,
     get model() { return MODEL; },
   };

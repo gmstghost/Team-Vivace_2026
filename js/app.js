@@ -16,7 +16,12 @@
 
   const STORE_KEY = 'mbi-settings';
   const DEFAULTS = {
-    routeId: null,           // 노선 id
+    fromStop: null,          // 출발 정류장 이름
+    toStop: null,            // 도착 정류장 이름 (버스는 이 두 정류장으로 자동 선택)
+    routeId: null,           // (옛 설정) 노선 id — 정류장으로 옮길 때만 씀
+    travel: 'bus',           // 이동 수단: bus | car
+    carDrive: 35,            // (자가용) 맑은 날 평소 운전 시간(분)
+    carPark: 5,              // (자가용) 주차하고 걸어 들어가는 시간(분)
     arrive: '08:50',         // 도착 목표
     prep: 40,                // 준비 시간(분)
     mode: 'normal',          // 안전 기준: normal(보통 날) | important(중요한 날)
@@ -90,10 +95,23 @@
       SCENARIOS.forEach((s, i) => { if (rest[2 + i].value) S.scenarios[s.id] = rest[2 + i].value; });
     }
     MBI.useModel(S.model);
-    if (!S.model.routes.some(r => r.id === S.settings.routeId)) S.settings.routeId = S.model.routes[0].id;
+    ensureStops();
     if (S.settings.demo && S.settings.demo.type === 'scenario') S.demoPick = S.settings.demo.id;
     if (S.settings.demo && S.settings.demo.type === 'custom') { S.demoPick = 'custom'; S.demoCustom = Object.assign({}, S.settings.demo.w); }
   }
+  /** 저장된 출발·도착 정류장으로 갈 수 있는 버스가 없으면(처음 실행, 옛 설정, 노선 변경)
+   *  예전에 고른 노선(없으면 첫 노선)의 첫 정류장 → 마지막 정류장으로 맞춤 */
+  function ensureStops() {
+    const s = S.settings;
+    if (s.fromStop && s.toStop && MBI.routesBetween(s.fromStop, s.toStop).length) return;
+    const rt = S.model.routes.find(r => r.id === s.routeId) || S.model.routes[0];
+    const st = MBI.dirsOf(rt)[0].stops;
+    s.fromStop = st[0].name;
+    s.toStop = st[st.length - 1].name;
+  }
+  /** 지금 설정과 날씨로 버스 고르기 + 알람 계산 */
+  const trip = w => MBI.computeTrip(S.settings, w);
+
   async function refreshForecast() {
     if (window.MBI_EMBED || !S.model) return;
     try {
@@ -114,7 +132,7 @@
     }
     const fc = S.forecast;
     if (fc && MBI.isFresh(fc)) {
-      return { w: fc.hours, hours: fc.hours, demo: false, fc, note: '기상청 ' + issuedLabel(fc.issued) + ' 발표, ' + fc.place };
+      return { w: fc.hours, hours: fc.hours, demo: false, fc, note: '기상청 단기예보 · ' + issuedLabel(fc.issued) + ' 발표 · ' + fc.place };
     }
     return { w: null, hours: null, demo: false, fc, stale: true };
   }
@@ -153,7 +171,27 @@
   const dayLabel = d => `${dayWord(d)} ${d.getMonth() + 1}월 ${d.getDate()}일 (${WD[d.getDay()]})`;
   const dateKey = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   const modeText = m => (m === 'important' ? '중요한 날 (100번 중 99번 안 늦게)' : '보통 날 (10번 중 9번 안 늦게)');
-  const chip = rt => `<span class="bus-chip" data-type="${esc(rt.type)}">${esc(rt.id)}</span>`;
+  const chip = rt => `<span class="bus-chip" data-type="${esc(rt.type)}">${esc(rt.no || rt.id)}</span>`;
+
+  // ── 데이터 근거: 화면 곳곳에 작게 보여 줌 ────────────
+  /** 모델이 학습한 버스 이동 기록 수 (노선별 n_trips 합) */
+  const isCar = rt => !!rt && rt.id === 'car';
+  const carMode = () => S.settings.travel === 'car' && MBI.hasCar();
+  const vw = rt => (isCar(rt) ? '운전' : '버스');
+  const walkWord = rt => (isCar(rt) ? '주차·걷기' : '걷기·대기');
+  const fasterWord = rt => (isCar(rt) ? '길이 덜 막혀서' : '버스가 빨라서');
+  const busTrips = () => S.model.routes.reduce((n, r) => n + (r.n_trips || 0), 0);
+  /** 지금 수단(버스·자가용)의 예측표가 학습한 이동 기록 수 */
+  const trainedTrips = () => (carMode() ? S.model.car.n_trips || 0 : busTrips());
+  /** 90000 → '9만', 12000 → '1.2만', 187 → '187' */
+  const bigNum = n => (n >= 10000 ? f1(n / 10000) + '만' : n.toLocaleString());
+  const carInfo = () => (S.model.car && S.model.car.info) || null;   // build_car_trips.py가 남긴 출처·도로·기간
+  const carReal = () => !!S.model.car && S.model.car.synthetic === false;
+  const tripsWord = () => (carMode() ? (carInfo() && carInfo().unit_label) || '자동차 이동 기록' : '버스 이동 기록');
+  /** 지금 수단의 예측표가 합성 데이터로 학습했나 */
+  const synthNow = () => (carMode() ? !carReal() : !!S.model.synthetic);
+  const tripsPhrase = () => { const n = trainedTrips(); return n ? `${tripsWord()} ${bigNum(n)} 건` : tripsWord(); };
+  const realStops = () => S.model.routes.some(r => r.region);
 
   function weatherPhrase(w) {
     if (!w) return '';
@@ -169,6 +207,15 @@
     if (w.temp <= -10) return '한파';
     return '날씨';
   }
+  /** 홈·발표 모드의 '평소보다 N분' — 버스를 바꿔 탄 날은 평소 타는 버스의 알람과 비교 */
+  function tripShiftText(t) {
+    if (!t.switched) return shiftText(t.r);
+    const d = t.habit.r.usualAlarm - t.r.alarm;
+    if (d >= 1) return `평소 ${fmt(t.habit.r.usualAlarm)}보다 ${d}분 일찍`;
+    if (d <= -1) return `평소 ${fmt(t.habit.r.usualAlarm)}보다 ${-d}분 늦게`;
+    return '평소대로';
+  }
+  const tripUsualAlarm = t => (t.switched ? t.habit.r.usualAlarm : t.r.usualAlarm);
   function shiftText(r) {
     if (r.status === 'earlier') return `평소 ${fmt(r.usualAlarm)}보다 ${r.shift}분 일찍`;
     if (r.status === 'later') return `평소 ${fmt(r.usualAlarm)}보다 ${-r.shift}분 늦게`;
@@ -176,11 +223,12 @@
     return '평소대로';
   }
   /** 홈 화면의 이유 한 줄 (숫자로). 날씨는 아래 표와 같은 '그 시간' 예보 값 */
-  function reasonText(r, day, hours) {
+  function reasonText(r, day, hours, rt) {
     if (r.status === 'no-forecast') return '예보를 못 받아서 평소 알람을 유지해요';
     const h = Math.round(r.departHour);
     const w = hours && hours[h] ? MBI.weatherAt(hours[h], h) : r.weather;
-    return `${dayWord(day)} ${h}시 ${weatherPhrase(w)} · 버스 최대 ${r.rideAI}분(평소 ${r.rideClear}분)`;
+    const clear = r.clear ? ` · 눈 치우기 ${r.clear}분` : '';
+    return `${dayWord(day)} ${h}시 ${weatherPhrase(w)} · ${vw(rt)} 최대 ${r.rideAI}분(평소 ${r.rideClear}분)${clear}`;
   }
 
   const ICON_WARN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8v5m0 3.5v.5M10.3 3.9 2.6 17.5A2 2 0 0 0 4.3 20.5h15.4a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg>';
@@ -190,11 +238,11 @@
 
   // ── 홈 ──────────────────────────────────────────────
   function renderHome() {
-    const s = S.settings, rt = MBI.route(s.routeId), src = source();
-    const r = MBI.computeAlarm(s, rt, src.w);
+    const s = S.settings, src = source();
+    const t = trip(src.w), rt = t.rt, r = t.r;
     const day = targetDate(src), dk = dateKey(day);
     const time = fmt(r.alarm);
-    const changed = r.status === 'earlier' || r.status === 'later';
+    const changed = r.status === 'earlier' || r.status === 'later' || (t.switched && r.alarm !== t.habit.r.usualAlarm);
     const set = s.lastSet && s.lastSet.for === dk ? s.lastSet : null;
     let stateLine = '';
     if (set && set.time === time) stateLine = `<p class="alarm-state">${time} 알람을 맞췄어요</p>`;
@@ -207,32 +255,65 @@
           ${src.demo ? `<button class="demo-chip" data-act="end-demo" aria-label="시연 끝내기">시연 중: ${esc(src.label)} ✕</button>` : ''}
         </div>
         <p class="alarm-time" id="alarm-time">${time}</p>
-        <p class="shift">${shiftText(r)}</p>
-        <p class="reason">${esc(reasonText(r, day, src.hours))}</p>
+        <p class="shift">${tripShiftText(t)}</p>
+        <p class="reason">${esc(reasonText(r, day, src.hours, rt))}</p>
         <button class="btn-alarm" data-act="set-alarm">알람 맞추기</button>
         ${stateLine}
       </section>
-      ${homeNotices(r, src)}
+      ${switchNotice(t)}${homeNotices(r, src, t)}
       ${weatherSection(r, src, day)}
       <section class="section">
         <h2 class="section-title">출근 정보</h2>
         <div class="commute">
           ${chip(rt)}<span class="route-name">${esc(rt.from)} → ${esc(rt.to)}</span>
           <p class="commute-meta">${fmt(r.arrive)}까지 도착, 준비 ${r.prep}분, ${modeText(s.mode)}</p>
+          <p class="commute-meta">${candLine(t)}</p>
         </div>
         <a class="link-row" href="#why">이 시각인 이유 보기</a>
         <a class="link-row" href="#settings">출근 정보 바꾸기</a>
       </section>
-      ${S.model.synthetic ? '<p class="section small muted"><span class="tag warn">합성 데이터</span> 지금 모델은 합성 데이터로 학습했어요.</p>' : ''}
+      ${dataStrip(src)}
     `;
 
     view.querySelector('[data-act="set-alarm"]').addEventListener('click', e => setAlarm(time, dk, e.currentTarget));
     const end = view.querySelector('[data-act="end-demo"]');
     if (end) end.addEventListener('click', () => { save({ demo: null }); render(); toast('시연을 끝냈어요'); });
-    if (r.status === 'earlier') animateAlarm(view.querySelector('#alarm-time'), r.usualAlarm, r.alarm);
+    if (changed && tripUsualAlarm(t) > r.alarm) animateAlarm(view.querySelector('#alarm-time'), tripUsualAlarm(t), r.alarm);
   }
 
-  function homeNotices(r, src) {
+  /** 홈 맨 아래: 이 알람을 만든 데이터 세 가지 */
+  function dataStrip(src) {
+    const n = trainedTrips();
+    const items = [
+      [n ? bigNum(n) + ' 건' : '이동 기록', tripsWord() + '으로 학습'],
+      src.demo ? ['시연', '날씨 시나리오'] : ['기상청', '단기예보·적설 관측'],
+      carMode() ? [S.settings.carDrive + '분', '내가 넣은 평소 운전 시간']
+        : [bigNum(MBI.stopNames().length) + '곳', realStops() ? '서울·경기 버스 API 정류장' : '정류장'],
+    ];
+    return `<section class="section">
+      <h2 class="section-title">이 알람을 만든 데이터</h2>
+      <ul class="data-strip">${items.map(([v, k]) => `<li><b>${esc(v)}</b><span>${esc(k)}</span></li>`).join('')}</ul>
+      ${synthNow() ? '<p class="src"><span class="tag warn">합성 데이터</span> 지금 모델은 합성 데이터로 학습했어요.</p>'
+        : carMode() ? `<p class="src"><span class="tag">실제 데이터</span> ${esc(S.model.car.source)}${carInfo() && carInfo().period ? ` (${esc(carInfo().period)})` : ''}로 학습했어요.</p>` : ''}
+    </section>`;
+  }
+
+  /** 갈 수 있는 버스 한 줄: '탈 수 있는 버스 143번·470번 중 자동 선택' */
+  function candLine(t) {
+    if (isCar(t.rt)) return `맑은 날 운전 ${t.rt.drive}분, ${walkWord(t.rt)} ${t.rt.walk}분 기준으로 날씨만큼 더해요`;
+    if (t.cands.length < 2) return `${esc(t.rt.from)} → ${esc(t.rt.to)}로 가는 버스는 ${esc(t.rt.name)} 하나예요`;
+    const names = t.cands.map(c => esc(c.rt.name));
+    const shown = names.length > 4 ? names.slice(0, 4).join('·') + ` 등 ${names.length}개` : names.join('·');
+    return `탈 수 있는 버스 ${shown} 중 날씨에 맞춰 자동으로 골라요`;
+  }
+  function switchNotice(t) {
+    if (!t.switched) return '';
+    const gain = t.r.alarm - t.habit.r.alarm;
+    return notice('info', `이번에는 ${esc(t.rt.name)}을 타세요`,
+      `평소 타는 ${esc(t.habit.rt.name)}보다 덜 늦어서 ${gain}분 더 잘 수 있어요. <a href="#why">자세히 보기</a>`);
+  }
+
+  function homeNotices(r, src, t) {
     if (r.status === 'no-forecast') {
       const body = src.fc
         ? `마지막 예보가 ${esc(issuedLabel(src.fc.issued))} 발표라 6시간이 넘었어요. 새 예보를 받을 때까지 평소 알람을 보여 줘요.`
@@ -249,7 +330,7 @@
         `${fmt(r.alt.alarm)}에 일어나서 지하철(${r.alt.ride}분)을 타면 돼요. <a href="#why">자세히 보기</a>`);
     }
     if (r.status === 'later-kept') {
-      return notice('info', `버스가 빨라서 ${-r.aiShift}분 더 잘 수 있어요`,
+      return notice('info', `${fasterWord(t.rt)} ${-r.aiShift}분 더 잘 수 있어요`,
         '기본 설정이라 평소 알람을 지켜요. 설정에서 \'여유 있으면 늦추기\'를 켜면 늦춰 드려요.');
     }
     return '';
@@ -410,8 +491,8 @@
 
   // ── 왜 이 시각? ─────────────────────────────────────
   function renderWhy() {
-    const s = S.settings, rt = MBI.route(s.routeId), src = source();
-    const r = MBI.computeAlarm(s, rt, src.w);
+    const s = S.settings, src = source();
+    const t = trip(src.w), rt = t.rt, r = t.r;
     const day = targetDate(src);
     const useAI = r.status === 'earlier' || r.status === 'later';
     const busWhy = useAI ? ratioReason(r.weather) : '평소 여유';
@@ -424,30 +505,38 @@
     let statusLine = '';
     if (r.status === 'no-forecast') statusLine = '예보가 없어서 맑은 날 기준(평소 알람)으로 계산했어요.';
     else if (r.status === 'usual') statusLine = `날씨 때문에 바뀌는 시간이 3분 미만이라 평소 알람을 그대로 써요.`;
-    else if (r.status === 'later-kept') statusLine = `버스가 빨라 ${-r.aiShift}분 늦춰도 되지만, 기본 설정이라 평소 알람을 지켜요.`;
-    else statusLine = `이 날씨에 ${qText}은 이보다 빨리 도착하는 버스 시간으로 계산했어요.`;
+    else if (r.status === 'later-kept') statusLine = `${fasterWord(rt)} ${-r.aiShift}분 늦춰도 되지만, 기본 설정이라 평소 알람을 지켜요.`;
+    else statusLine = `이 날씨에 ${qText}은 이보다 빨리 도착하는 ${vw(rt)} 시간으로 계산했어요.`;
+    if (r.clear) statusLine += ` 눈이 쌓였거나 추운 날이라 차 눈 치우기·성에 제거 ${r.clear}분을 더 뺐어요.`;
 
     view.innerHTML = `
       <header class="page-head">
         <h1>왜 ${fmt(r.alarm)}일까?</h1>
         <p>${esc(rt.name)} ${esc(rt.from)} → ${esc(rt.to)}, ${modeText(s.mode)}</p>
       </header>
-
+${t.cands.length > 1 ? `
+      <section class="section">
+        <h2 class="section-title">버스 고르기</h2>
+        ${candsHTML(t)}
+      </section>
+` : ''}
       <section class="section">
         <h2 class="section-title">계산식</h2>
         <dl class="formula">
           <div class="row"><dt>${fmt(r.arrive)}</dt><dd>도착 목표</dd></div>
-          <div class="row"><dt>${MINUS} ${r.walk}분</dt><dd>걷기·대기</dd></div>
-          <div class="row"><dt>${MINUS} ${r.ride}분</dt><dd>버스 예상<small>${busNote}</small></dd></div>
+          <div class="row"><dt>${MINUS} ${r.walk}분</dt><dd>${walkWord(rt)}</dd></div>
+          <div class="row"><dt>${MINUS} ${r.ride}분</dt><dd>${vw(rt)} 예상<small>${busNote}</small></dd></div>
+          ${r.clear ? `<div class="row"><dt>${MINUS} ${r.clear}분</dt><dd>차 눈 치우기·성에 제거<small>${weatherPhrase(r.weather)}</small></dd></div>` : ''}
           <div class="row"><dt>${MINUS} ${r.prep}분</dt><dd>준비</dd></div>
           <div class="row total"><dt>${fmt(r.alarm)}</dt><dd>알람</dd></div>
         </dl>
         <p class="small muted" style="margin-top:10px">${statusLine}</p>
+        <p class="src">시간대·날씨 배율은 ${tripsPhrase()}을 날씨별로 나눠 배운 값이에요.</p>
       </section>
 
       <section class="section">
         <h2 class="section-title">평소와 비교</h2>
-        ${timelineHTML(r, day)}
+        ${timelineHTML(r, day, rt)}
       </section>
 
       <section class="section">
@@ -457,16 +546,34 @@
 
       <section class="section">
         <h2 class="section-title">다른 길</h2>
-        ${altHTML(r, src)}
+        ${altHTML(r, src, rt)}
       </section>
     `;
     bindLateChart(view.querySelector('.chart'));
   }
 
-  function timelineHTML(r, day) {
+  /** 탈 수 있는 버스마다 알람을 비교하는 목록 (가장 늦게 일어나도 되는 버스를 골랐다는 근거) */
+  function candsHTML(t) {
+    const SHOW = 6;
+    const rows = t.cands.slice().sort((a, b) => b.r.alarm - a.r.alarm).slice(0, SHOW).map(c => {
+      const on = c.rt.id === t.rt.id;
+      return `<li class="cand${on ? ' on' : ''}">
+        ${chip(c.rt)}<span class="cand-main"><b>${fmt(c.r.alarm)}</b> 알람${on ? ' <span class="tag">선택</span>' : ''}</span>
+        <span class="cand-sub">${c.rt.dir ? esc(c.rt.dir) + ', ' : ''}버스 ${c.r.ride}분(평소 ${c.r.rideClear}분) + 걷기·대기 ${c.r.walk}분, 정류장 ${c.rt.stopCount}개</span>
+      </li>`;
+    }).join('');
+    const why = t.switched
+      ? `평소에는 ${esc(t.habit.rt.name)}이 더 빠르지만, 이 날씨에는 ${esc(t.rt.name)}이 덜 늦어서 이 버스로 계산했어요.`
+      : '가장 늦게 일어나도 되는 버스를 골랐어요.';
+    const more = t.cands.length > SHOW ? ` 탈 수 있는 버스 ${t.cands.length}개 중 알람이 늦은 ${SHOW}개만 보여 줘요.` : '';
+    return `<ul class="cands">${rows}</ul><p class="small muted" style="margin-top:10px">${why}${more}</p>`;
+  }
+
+  function timelineHTML(r, day, rt) {
+    const V = vw(rt), Wk = isCar(rt) ? '주차' : '걷기';
     const rows = [
-      { label: '평소', alarm: r.usualAlarm, bus: r.rideClear, extra: 0 },
-      { label: dayWord(day), alarm: r.alarm, bus: r.ride, extra: Math.max(0, r.ride - r.rideClear) },
+      { label: '평소', alarm: r.usualAlarm, bus: r.rideClear, extra: 0, prep: r.prep },
+      { label: dayWord(day), alarm: r.alarm, bus: r.ride, extra: Math.max(0, r.ride - r.rideClear), prep: r.prep + (r.clear || 0) },
     ];
     const start = Math.min(rows[0].alarm, rows[1].alarm);
     const span = Math.max(1, r.arrive - start);
@@ -476,21 +583,21 @@
       return `<span class="tl-seg ${cls}" style="flex:${min} 0 0;${style || ''}" title="${label} ${min}분">${wide ? `${label} ${min}` : ''}</span>`;
     };
     const rowHTML = x => {
-      const total = r.prep + r.walk + x.bus;
+      const total = x.prep + r.walk + x.bus;
       const busStyle = x.extra ? `--base:${((x.bus - x.extra) / x.bus) * 100}%` : '';
       return `<div class="tl-row">
         <span class="tl-label">${x.label}<b>${fmt(x.alarm)}</b></span>
-        <div class="tl-track" role="img" aria-label="${x.label}: ${fmt(x.alarm)} 기상, 준비 ${r.prep}분, 걷기·대기 ${r.walk}분, 버스 ${x.bus}분">
+        <div class="tl-track" role="img" aria-label="${x.label}: ${fmt(x.alarm)} 기상, 준비 ${x.prep}분, ${walkWord(rt)} ${r.walk}분, ${V} ${x.bus}분">
           <div class="tl-bar" style="width:${(total / span) * 100}%">
-            ${seg('prep', r.prep, '준비')}${seg('walk', r.walk, '걷기')}${seg('bus' + (x.extra ? ' extra' : ''), x.bus, '버스', busStyle)}
+            ${seg('prep', x.prep, '준비')}${seg('walk', r.walk, Wk)}${seg('bus' + (x.extra ? ' extra' : ''), x.bus, V, busStyle)}
           </div>
         </div>
       </div>`;
     };
-    const extraKey = rows[1].extra ? '<span><i class="k-extra"></i>늘어난 버스 시간</span>' : '';
+    const extraKey = rows[1].extra ? `<span><i class="k-extra"></i>늘어난 ${V} 시간</span>` : '';
     return `<div class="timeline">${rowHTML(rows[0])}${rowHTML(rows[1])}</div>
       <div class="tl-axis"><span>${fmt(start)}</span><span>${fmt(r.arrive)} 도착</span></div>
-      <p class="tl-note"><span><i class="k-prep"></i>준비</span><span><i class="k-walk"></i>걷기·대기</span><span><i class="k-bus"></i>버스</span>${extraKey}</p>`;
+      <p class="tl-note"><span><i class="k-prep"></i>준비${r.clear ? '(눈 치우기 포함)' : ''}</span><span><i class="k-walk"></i>${walkWord(rt)}</span><span><i class="k-bus"></i>${V}</span>${extraKey}</p>`;
   }
 
   // 출발 시각별 지각 확률 그래프 (SVG, 손가락으로 따라가면 값 표시)
@@ -539,7 +646,8 @@
       <div class="tooltip" hidden></div>
     </div>
     ${key}
-    ${hasFc ? '' : '<p class="chart-caption">예보가 없어서 맑은 날 기준만 보여 줘요.</p>'}`;
+    ${hasFc ? '' : '<p class="chart-caption">예보가 없어서 맑은 날 기준만 보여 줘요.</p>'}
+    <p class="src">${tripsPhrase()}으로 학습한 예측표로 그렸어요.</p>`;
     S._chart = { fc, cl, x0, x1, hasFc };
     return chart;
   }
@@ -576,7 +684,12 @@
     svg.addEventListener('pointercancel', hide);
   }
 
-  function altHTML(r, src) {
+  function altHTML(r, src, rt) {
+    if (isCar(rt)) {
+      return r.extreme || r.aiRatio > MBI.RULES.altRatio
+        ? '<p class="muted">길이 많이 막히는 날이에요. 지하철처럼 도로 영향을 덜 받는 길이 있으면 함께 알아보세요. 설정에서 이동 수단을 버스로 바꾸면 비교할 수 있어요.</p>'
+        : '<p class="muted">길이 크게 막히지 않는 날이라 자가용으로 충분해요.</p>';
+    }
     if (!src.w) return '<p class="muted">예보가 있을 때 지하철이 더 나은 날인지 알려 드려요.</p>';
     if (r.alt) {
       return `<div class="alt-card">
@@ -590,29 +703,179 @@
   }
 
   // ── 설정 ────────────────────────────────────────────
-  function routeChoices(name, current) {
-    return `<div class="choices" role="radiogroup" aria-label="노선">${S.model.routes.map(rt => `
-      <label class="choice">
-        <input type="radio" name="${name}" value="${esc(rt.id)}" ${rt.id === current ? 'checked' : ''}>
-        <span class="box">${chip(rt)}<span class="title">${esc(rt.from)} → ${esc(rt.to)}</span>
-          <span class="sub">${esc(rt.type)}버스, 맑은 날 버스 ${Math.round(rt.base)}분 + 걷기·대기 ${rt.walk}분</span></span>
-      </label>`).join('')}</div>`;
+  // 출발·도착 정류장 고르기: 이름을 쳐서 찾는 입력 칸 (전 노선이면 정류장이 수만 곳이라 목록으로는 못 고름)
+  // 도착은 출발 정류장에서 탈 수 있는 버스로 갈 수 있는 정류장 안에서만 찾음.
+  // 출발만 바꾸고 도착이 안 이어지면, 도착을 고를 때까지 저장하지 않음(다른 화면은 계속 예전 정류장으로 계산)
+  const PICK = {};   // prefix → {from, to}
+  const reachCache = new Map();
+  const reach = from => {
+    if (!reachCache.has(from)) reachCache.set(from, MBI.reachableFrom(from));
+    return reachCache.get(from);
+  };
+  function stopInput(p, which, label, value) {
+    const id = `${p}-${which}`;
+    return `<div class="stop-field">
+      <label for="${id}">${label}</label>
+      <input type="search" id="${id}" value="${esc(value || '')}" placeholder="정류장 이름" autocomplete="off" spellcheck="false"
+        role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="${id}-list" enterkeyhint="done">
+      <ul class="sugg" id="${id}-list" role="listbox" hidden></ul>
+    </div>`;
   }
-  function prepStepper(id, v) {
-    return `<div class="stepper" id="${id}">
-      <button type="button" data-d="-5" aria-label="준비 시간 5분 줄이기">${MINUS}</button>
+  function stopPicker(p) {
+    const s = S.settings;
+    PICK[p] = { from: s.fromStop, to: s.toStop };
+    return `<div class="stop-pick">
+      ${stopInput(p, 'from', '출발 정류장', s.fromStop)}
+      ${stopInput(p, 'to', '도착 정류장', s.toStop)}
+      <div class="trip-cands" id="${p}-cands" aria-live="polite">${pickedHTML(p)}</div>
+    </div>`;
+  }
+  /** 고른 정류장으로 갈 수 있는 버스와, 그중 자동으로 고른 버스 */
+  function pickedHTML(p) {
+    const st = PICK[p];
+    if (st && st.from !== S.settings.fromStop) {
+      return `<p class="help">${esc(st.from)}에서 갈 도착 정류장을 골라 주세요. 고르기 전에는 ${esc(S.settings.fromStop)} → ${esc(S.settings.toStop)}로 계산해요.</p>`;
+    }
+    const t = trip(source().w);
+    if (!t) return '<p class="help">이 두 정류장을 잇는 버스가 없어요.</p>';
+    const SHOW = 5;
+    const sorted = t.cands.slice().sort((a, b) => (a.rt.id === t.rt.id ? -1 : b.rt.id === t.rt.id ? 1 : b.r.alarm - a.r.alarm));
+    const list = sorted.slice(0, SHOW).map(c => `<li>${chip(c.rt)}<span>${esc(c.rt.type_name || c.rt.type)}버스${c.rt.dir ? ' ' + esc(c.rt.dir) : ''}, 정류장 ${c.rt.stopCount}개, 맑은 날 버스 ${Math.round(c.rt.base)}분${c.rt.base_estimated ? '(거리로 추정)' : ''} + 걷기·대기 ${c.rt.walk}분${c.rt.id === t.rt.id ? ' <span class="tag">자동 선택</span>' : ''}</span></li>`).join('');
+    const more = t.cands.length > SHOW ? `<li class="more">그 밖에 ${t.cands.length - SHOW}개 버스</li>` : '';
+    const note = t.cands.length > 1
+      ? `탈 수 있는 버스 ${t.cands.length}개 중 날씨를 보고 가장 늦게 일어나도 되는 버스를 골라요.`
+      : '이 구간을 가는 버스는 하나예요.';
+    return `<ul class="picked">${list}${more}</ul><p class="help">${note}</p>`;
+  }
+  function bindStopPicker(p, onChange) {
+    const out = view.querySelector('#' + p + '-cands');
+    const update = () => { out.innerHTML = pickedHTML(p); if (onChange) onChange(); };
+    const st = PICK[p];
+
+    function choose(which, name) {
+      if (which === 'from') {
+        st.from = name;
+        if (reach(name).includes(st.to)) { save({ fromStop: name, toStop: st.to }); update(); return; }
+        st.to = '';
+        const toInp = view.querySelector(`#${p}-to`);
+        toInp.value = '';
+        update();
+        toInp.focus();
+      } else {
+        st.to = name;
+        save({ fromStop: st.from, toStop: name });
+        update();
+      }
+    }
+    ['from', 'to'].forEach(which => {
+      const inp = view.querySelector(`#${p}-${which}`), list = view.querySelector(`#${p}-${which}-list`);
+      let items = [], active = -1;
+      const open = on => { list.hidden = !on; inp.setAttribute('aria-expanded', String(on)); };
+      function draw() {
+        const q = inp.value.trim();
+        const within = which === 'to' ? reach(st.from) : null;
+        // 이미 고른 이름 그대로면 전체 후보를 보여 줌
+        const query = q === st[which] ? '' : q;
+        items = (which === 'from' && !query) ? [] : MBI.searchStops(query, 8, within);
+        active = items.length ? 0 : -1;
+        if (!items.length) {
+          list.innerHTML = q || which === 'to' ? `<li class="none">${which === 'to' ? '이 정류장에서 버스로 갈 수 있는 곳이 아니에요' : '맞는 정류장이 없어요'}</li>` : '';
+          open(!!(q || which === 'to'));
+          return;
+        }
+        list.innerHTML = items.map((h, i) => `<li role="option" id="${p}-${which}-o${i}" data-i="${i}" aria-selected="${i === active}">
+          <b>${esc(h.name)}</b><span>버스 ${h.count}개</span></li>`).join('');
+        inp.setAttribute('aria-activedescendant', `${p}-${which}-o${active}`);
+        open(true);
+      }
+      function pick(i) {
+        const h = items[i];
+        if (!h) return;
+        inp.value = h.name;
+        open(false);
+        choose(which, h.name);
+      }
+      inp.addEventListener('input', draw);
+      inp.addEventListener('focus', () => { inp.select(); draw(); });
+      inp.addEventListener('keydown', e => {
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          if (!items.length) return;
+          e.preventDefault();
+          active = (active + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+          list.querySelectorAll('[role="option"]').forEach((li, i) => li.setAttribute('aria-selected', String(i === active)));
+          inp.setAttribute('aria-activedescendant', `${p}-${which}-o${active}`);
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          pick(active);
+          inp.blur();
+        } else if (e.key === 'Escape') open(false);
+      });
+      // 손가락을 대는 순간 고름 (blur보다 먼저)
+      list.addEventListener('pointerdown', e => {
+        const li = e.target.closest('[data-i]');
+        if (!li) return;
+        e.preventDefault();
+        pick(+li.dataset.i);
+        inp.blur();
+      });
+      inp.addEventListener('blur', () => {
+        open(false);
+        if (inp.value.trim() !== st[which]) inp.value = st[which] || '';   // 고르지 않고 나가면 원래 이름으로
+      });
+    });
+  }
+  /** 온보딩 '다음' 전에: 출발만 바꾸고 도착을 아직 안 골랐으면 false */
+  const pickDone = p => !PICK[p] || PICK[p].from === S.settings.fromStop;
+  // 분 단위 stepper: 설정 키마다 [최소, 최대, 한 번에]
+  const STEP = { prep: [5, 180, 5], carDrive: [5, 180, 5], carPark: [0, 30, 1] };
+  function minStepper(id, key, label) {
+    const [, , d] = STEP[key], v = S.settings[key];
+    return `<div class="stepper" id="${id}" data-key="${key}">
+      <button type="button" data-d="-${d}" aria-label="${label} ${d}분 줄이기">${MINUS}</button>
       <output aria-live="polite">${v}분</output>
-      <button type="button" data-d="5" aria-label="준비 시간 5분 늘리기">+</button></div>`;
+      <button type="button" data-d="${d}" aria-label="${label} ${d}분 늘리기">+</button></div>`;
   }
+  const prepStepper = id => minStepper(id, 'prep', '준비 시간');
   function bindStepper(el, onChange) {
+    const key = el.dataset.key || 'prep', [lo, hi] = STEP[key];
     el.addEventListener('click', e => {
       const b = e.target.closest('button[data-d]');
       if (!b) return;
-      const v = Math.max(5, Math.min(180, S.settings.prep + Number(b.dataset.d)));
-      save({ prep: v });
+      const v = Math.max(lo, Math.min(hi, (+S.settings[key] || 0) + Number(b.dataset.d)));
+      save({ [key]: v });
       el.querySelector('output').textContent = v + '분';
       if (onChange) onChange(v);
     });
+  }
+  // 이동 수단: 버스 | 자가용 (model.json에 자가용 예측표가 있을 때만 고를 수 있음)
+  function travelHTML(p) {
+    if (!MBI.hasCar()) return '';
+    return `<div class="field"><span class="label">이동 수단</span>
+      <div class="segmented" role="radiogroup" aria-label="이동 수단">
+        <label><input type="radio" name="${p}-travel" value="bus" ${carMode() ? '' : 'checked'}><span>버스</span></label>
+        <label><input type="radio" name="${p}-travel" value="car" ${carMode() ? 'checked' : ''}><span>자가용</span></label>
+      </div></div>`;
+  }
+  function carFieldsHTML(p) {
+    return `<div class="field"><span class="label">평소 운전 시간</span>${minStepper(p + '-drive', 'carDrive', '운전 시간')}
+        <p class="help">맑은 날, 평소 나가는 시각에 집에서 주차장까지 걸리는 시간. 날씨에 따른 정체는 ${esc(tripsPhrase())}으로 배운 배율로 더해요.</p></div>
+      <div class="field"><span class="label">주차·걷기</span>${minStepper(p + '-park', 'carPark', '주차·걷기 시간')}
+        <p class="help">주차하고 걸어 들어가는 시간</p></div>`;
+  }
+  /** 수단 고르는 칸 + 그 수단의 입력 칸 */
+  function commuteFieldsHTML(p) {
+    return travelHTML(p) + (carMode() ? carFieldsHTML(p)
+      : `<div class="field"><span class="label">출발·도착 정류장</span>${stopPicker(p)}</div>`);
+  }
+  function bindCommuteFields(p, onChange) {
+    view.querySelectorAll(`input[name="${p}-travel"]`).forEach(inp => inp.addEventListener('change', () => {
+      save({ travel: inp.value });
+      render();
+      toast(inp.value === 'car' ? '자가용으로 계산해요' : '버스로 계산해요');
+    }));
+    if (carMode()) {
+      [p + '-drive', p + '-park'].forEach(id => bindStepper(view.querySelector('#' + id), onChange));
+    } else bindStopPicker(p, onChange);
   }
   function alarmMethodHTML(prefix) {
     const s = S.settings;
@@ -647,9 +910,8 @@
       const v = url.value.trim();
       if (!validUrl(v)) { toast('웹훅 주소를 먼저 넣어 주세요'); return; }
       save({ webhookUrl: v });
-      const r = MBI.computeAlarm(S.settings, MBI.route(S.settings.routeId), source().w);
-      const t = fmt(r.alarm), [hh, mm] = t.split(':').map(Number);
-      try { await sendWebhook(v, hh, mm, t, true); toast(`${t}로 시험 요청을 보냈어요. 시계 앱을 확인해 보세요`); }
+      const tm = fmt(trip(source().w).r.alarm), [hh, mm] = tm.split(':').map(Number);
+      try { await sendWebhook(v, hh, mm, tm, true); toast(`${tm}로 시험 요청을 보냈어요. 시계 앱을 확인해 보세요`); }
       catch (e) { toast('보내지 못했어요. 인터넷 연결과 주소를 확인해 주세요'); }
     });
   }
@@ -683,9 +945,9 @@
       <section class="section">
         <h2 class="section-title">출근 정보</h2>
         <div class="group">
-          <div class="field"><span class="label" id="route-l">노선</span>${routeChoices('route', s.routeId)}</div>
+          ${commuteFieldsHTML('set')}
           <div class="field"><label for="arrive">도착 목표</label><input type="time" id="arrive" value="${esc(s.arrive)}" step="60" required></div>
-          <div class="field"><span class="label">준비 시간</span>${prepStepper('prep', s.prep)}<p class="help">일어나서 집을 나서기까지 걸리는 시간</p></div>
+          <div class="field"><span class="label">준비 시간</span>${prepStepper('prep')}<p class="help">일어나서 집을 나서기까지 걸리는 시간</p></div>
         </div>
       </section>
 
@@ -701,7 +963,7 @@
           </div>
           <div class="field switch-row">
             <div><label for="later" style="font-weight:650">여유 있으면 늦추기</label>
-              <p class="help">버스가 평소보다 빨리 올 것 같은 날 알람을 늦춰요. 꺼 두면 평소 알람을 지켜요.</p></div>
+              <p class="help">평소보다 빨리 갈 수 있을 것 같은 날 알람을 늦춰요. 꺼 두면 평소 알람을 지켜요.</p></div>
             <span class="switch"><input type="checkbox" id="later" role="switch" ${s.allowLater ? 'checked' : ''}><span></span></span>
           </div>
         </div>
@@ -721,10 +983,19 @@
         <h2 class="section-title">모델 정보</h2>
         <div class="group">
           <dl class="info-list">
-            <div><dt>학습 자료</dt><dd>${m.synthetic ? '<span class="tag warn">합성 데이터</span> 실제 데이터로 다시 학습하면 이 표시가 사라져요' : esc(m.source)}</dd></div>
+            <div><dt>${m.car ? '버스 학습 자료' : '학습 자료'}</dt><dd>${m.synthetic ? '<span class="tag warn">합성 데이터</span> 실제 데이터로 다시 학습하면 이 표시가 사라져요' : esc(m.source)}</dd></div>
+            <div><dt>학습량</dt><dd>${busTrips() ? `버스 이동 <span class="num">${busTrips().toLocaleString()}</span>건` : '-'}${S.backtest && S.backtest.n_trips ? `<br>학습에 쓰지 않은 <span class="num">${S.backtest.n_trips.toLocaleString()}</span>건으로 검증` : ''}</dd></div>
+            <div><dt>데이터 출처</dt><dd>기상청 단기예보·ASOS 적설 관측${realStops() ? '<br>서울·경기 버스 노선 OpenAPI' : ''}${carInfo() ? `<br>${esc(carInfo().source)} (서울 열린데이터광장)` : ''}<br><span class="small muted">공공데이터포털(data.go.kr)</span></dd></div>
             <div><dt>모델 버전</dt><dd class="num">${esc(m.version)}</dd></div>
             <div><dt>학습한 때</dt><dd class="num">${esc(m.trained_at)}</dd></div>
-            <div><dt>노선</dt><dd>${m.routes.map(r => esc(r.name)).join(', ')}</dd></div>
+            <div><dt>노선</dt><dd>${(() => {
+              const own = m.routes.filter(r => !r.group), rest = m.routes.length - own.length;
+              return `따로 학습: ${own.map(r => esc(r.name)).join(', ')}${rest ? `<br>그 밖에 ${rest.toLocaleString()}개 노선은 종류별 평균 예측표` : ''}<br>정류장 ${MBI.stopNames().length.toLocaleString()}곳`;
+            })()}</dd></div>
+            ${m.car ? `<div><dt>자가용</dt><dd>${carReal() ? '<span class="tag">실제 데이터</span> ' : '<span class="tag warn">합성 데이터</span> '}${esc(m.car.info ? m.car.info.unit_label : '자동차 이동 기록')} <span class="num">${(m.car.n_trips || 0).toLocaleString()}</span>건으로 따로 학습한 예측표${S.backtest && S.backtest.car ? `, <span class="num">${S.backtest.car.n_trips.toLocaleString()}</span>건으로 검증` : ''}${m.car.info ? `<br><span class="small muted">${esc(m.car.info.period)} · ${esc((m.car.info.roads || []).join(', ') || '도시 평균')} · 링크 ${(m.car.info.links || 0).toLocaleString()}개${m.car.info.km ? `, ${m.car.info.km}km` : ''}<br>날씨: ${esc(m.car.info.weather || '')}</span>` : ''}<br><span class="small muted">눈 ${m.car.clear.snow}cm 이상 쌓이면 눈 치우기 ${m.car.clear.snow_min}분(${m.car.clear.heavy_snow}cm 이상 ${m.car.clear.heavy_min}분), ${m.car.clear.frost_temp}° 이하면 성에 제거 ${m.car.clear.frost_min}분</span></dd></div>` : ''}
+            <div><dt>정류장</dt><dd>${m.routes.some(r => r.region)
+              ? `서울·경기 버스 API에서 받은 실제 정류장${m.routes.some(r => r.base_estimated) ? '. 버스 시간은 거리로 추정했어요' : ''}`
+              : '<span class="tag warn">예시</span> fetch_routes.py로 실제 정류장을 받으면 바뀌어요'}</dd></div>
             <div><dt>예보</dt><dd>${fc ? `${esc(issuedLabel(fc.issued))} 발표, ${esc(fc.place)}${MBI.isFresh(fc) ? '' : ' (6시간 넘게 지남)'}` : '받지 못함'}</dd></div>
           </dl>
         </div>
@@ -738,7 +1009,7 @@
       </section>
     `;
 
-    view.querySelectorAll('input[name="route"]').forEach(inp => inp.addEventListener('change', () => { save({ routeId: inp.value }); toast('노선을 바꿨어요'); }));
+    bindCommuteFields('set', carMode() ? null : () => toast('정류장을 바꿨어요'));
     const arrive = view.querySelector('#arrive');
     arrive.addEventListener('change', () => { if (/^\d{2}:\d{2}$/.test(arrive.value)) save({ arrive: arrive.value }); });
     bindStepper(view.querySelector('#prep'));
@@ -838,11 +1109,16 @@
     const out = view.querySelector('#demo-out');
     if (!out) return;
     const s = S.settings, dw = demoWeather();
-    const rt = MBI.route(s.routeId);
-    const r = MBI.computeAlarm(s, rt, dw.w);
-    const changed = r.status === 'earlier' || r.status === 'later';
+    const t = trip(dw.w), rt = t.rt, r = t.r;
+    const changed = r.status === 'earlier' || r.status === 'later' || t.switched;
     const day = targetDate({ demo: true });
-    const all = S.model.routes.map(x => ({ rt: x, r: MBI.computeAlarm(s, x, dw.w) }));
+    // 탈 수 있는 버스가 여럿이면 그 버스끼리, 하나뿐이면 전체 노선끼리 비교
+    const multi = t.cands.length > 1;
+    // 전 노선을 받았으면 노선이 수천 개라, 하나뿐일 때는 따로 학습한 노선(ROUTES)끼리만 비교
+    // 자가용이면 자가용 + 따로 학습한 버스 노선을 같이 놓고 수단별로 비교
+    const car = isCar(rt);
+    const all = (multi ? t.cands : (car ? [{ rt, r }] : []).concat(S.model.routes.filter(x => !x.group).map(x => ({ rt: x, r: MBI.computeAlarm(s, x, dw.w) }))))
+      .slice().sort((a, b) => b.r.aiShift - a.r.aiShift).slice(0, 8);
     const maxShift = Math.max(10, ...all.map(x => Math.max(0, x.r.aiShift)));
     const onHome = demoIsOnHome();
 
@@ -852,8 +1128,9 @@
         <div class="hero demo-hero" data-changed="${changed}">
           <p class="hero-date">${dayLabel(day)} 알람</p>
           <p class="alarm-time">${fmt(r.alarm)}</p>
-          <p class="shift">${shiftText(r)}</p>
-          <p class="reason">${esc(reasonText(r, day, dw.hours))}</p>
+          <p class="shift">${tripShiftText(t)}</p>
+          <p class="reason">${esc(reasonText(r, day, dw.hours, rt))}</p>
+          ${t.switched ? `<p class="reason">평소 타는 ${esc(t.habit.rt.name)} 대신 ${esc(t.rt.name)}이 덜 늦어요</p>` : ''}
           <p class="reason" style="color:var(--night-mute);font-size:15px">평소처럼 나가면 지각 확률 ${pct(r.pLateUsual)}, 이 알람이면 ${pct(r.pLateShown)}</p>
         </div>
         <button type="button" class="btn btn-wide ${onHome ? 'btn-line' : ''}" data-act="to-home" style="margin-top:12px">
@@ -861,7 +1138,7 @@
       </section>
 
       <section class="section">
-        <h2 class="section-title">노선별 차이: 평소보다 몇 분 일찍</h2>
+        <h2 class="section-title">${multi ? '버스별' : car ? '수단별' : '노선별'} 차이: 평소보다 몇 분 일찍</h2>
         <div class="bars">
           ${all.map(({ rt: x, r: rr }) => {
             const v = Math.max(0, rr.aiShift);
@@ -872,11 +1149,14 @@
                 <span class="bar ${x.id === rt.id ? '' : 'base'}" style="width:${w}%"></span>
                 <span class="bar-val" style="left:calc(${w}% + 8px)">${rr.aiShift > 0 ? '+' : ''}${rr.aiShift}분</span>
               </div>
-              <span class="bar-sub">${esc(x.from)} → ${esc(x.to)}: 평소 ${fmt(rr.usualAlarm)} → ${fmt(rr.aiAlarm)}, 버스 ${rr.rideClear}분 → ${rr.rideAI}분</span>
+              <span class="bar-sub">${esc(x.from)} → ${esc(x.to)}: 평소 ${fmt(rr.usualAlarm)} → ${fmt(rr.aiAlarm)}, ${vw(x)} ${rr.rideClear}분 → ${rr.rideAI}분${rr.clearAI ? `, 눈 치우기 ${rr.clearAI}분` : ''}</span>
             </div>`;
           }).join('')}
         </div>
-        <p class="chart-caption">같은 날씨여도 노선마다 늦어지는 정도가 달라요. 파란 막대가 지금 고른 노선이에요.</p>
+        <p class="chart-caption">${multi
+          ? `${esc(rt.from)} → ${esc(rt.to)}를 가는 버스끼리 비교했어요. 파란 막대가 자동으로 고른 버스예요.`
+          : car ? '같은 날씨에 자가용과 버스 노선(노선 전체 구간)이 얼마나 늦어지는지 비교했어요. 파란 막대가 자가용이에요.'
+          : `같은 날씨여도 노선마다 늦어지는 정도가 달라요(노선 전체 구간 기준). 파란 막대가 지금 타는 노선이에요.`}</p>
       </section>
     `;
     out.querySelector('[data-act="to-home"]').addEventListener('click', () => {
@@ -893,6 +1173,7 @@
     const p = v => (v == null ? '-' : Math.round(v * 100) + '%');
     const mins = v => (v == null ? '-' : (v > 0 ? '+' : '') + f1(v) + '분');
     return `
+      <p class="small muted" style="margin-bottom:10px">학습에 쓰지 않은 이동 기록 ${(bt.n_trips || 0).toLocaleString()}건에 세 방법을 똑같이 적용해 비교했어요.</p>
       ${bt.synthetic ? '<p style="margin-bottom:10px"><span class="tag warn">합성 데이터</span> <span class="small muted">발표 전에 실제 데이터로 다시 돌린 숫자로 바꾸세요.</span></p>' : ''}
       <table class="bt">
         <thead><tr><th>방법</th><th class="n">큰 눈·비<br>지각률</th><th class="n">약한 눈·비<br>더 일찍</th><th class="n">맑은 날<br>지각률</th></tr></thead>
@@ -905,7 +1186,16 @@
           </tr>`).join('')}
         </tbody>
       </table>
-      <p class="chart-caption">${esc(bt.period)}. 이동 ${(bt.n_trips || 0).toLocaleString()}건 가운데 눈·비 온 날 ${(bt.n_bad || 0).toLocaleString()}건, 그중 큰 눈·비 ${(bt.n_severe || 0).toLocaleString()}건. 큰 눈·비: ${esc(bt.severe_rule || '')}.</p>`;
+      ${bt.car ? carBacktestHTML(bt.car, p) : ''}
+      <p class="chart-caption">${esc(bt.period)}. 버스 이동 ${(bt.n_trips || 0).toLocaleString()}건 가운데 눈·비 온 날 ${(bt.n_bad || 0).toLocaleString()}건, 그중 큰 눈·비 ${(bt.n_severe || 0).toLocaleString()}건. 큰 눈·비: ${esc(bt.severe_rule || '')}.</p>`;
+  }
+
+  /** 자가용 검증 한 줄: 큰 눈·비 날 지각률 A → C */
+  function carBacktestHTML(c, p) {
+    const m = id => c.methods.find(x => x.id === id) || {};
+    return `<p class="chart-caption"><span class="bus-chip" data-type="자가용">자가용</span>
+      ${carReal() ? esc(c.period || '') + ' ' : '따로 떼어 둔 자동차 이동 '}${(c.n_trips || 0).toLocaleString()}건: 큰 눈·비 날 지각률
+      평소 알람 그대로 <b>${p(m('A').late_rate_severe)}</b> → 몇 분 일찍? <b>${p(m('C').late_rate_severe)}</b></p>`;
   }
 
   // ── 온보딩 ──────────────────────────────────────────
@@ -917,9 +1207,11 @@
       body = `
         <div class="brand"><img src="icons/icon-192.png" alt="">몇 분 일찍?</div>
         ${bar}
-        <h1>어떤 버스를 타고 가요?</h1>
-        <p class="lead">내일 아침 날씨로 이 버스가 얼마나 늦을지 계산해서 알람 시각을 알려 드려요.</p>
-        <div class="onb-body">${routeChoices('oroute', s.routeId)}</div>
+        <h1>${MBI.hasCar() ? '어떻게 출근해요?' : '어디서 어디로 가요?'}</h1>
+        <p class="lead">${carMode()
+          ? `평소 운전 시간을 알려 주세요. ${tripsPhrase()}과 기상청 예보로 내일 아침 길이 얼마나 막힐지 계산해서 알람 시각을 알려 드려요.`
+          : `출발·도착 정류장을 고르면 탈 수 있는 버스를 찾아요. ${tripsPhrase()}과 기상청 예보로 내일 아침 버스가 얼마나 늦을지 계산해서 알람 시각을 알려 드려요.`}</p>
+        <div class="onb-body"><div class="group">${commuteFieldsHTML('onb-stop')}</div></div>
         <div class="onb-actions"><button class="btn btn-wide" data-act="next">다음</button></div>`;
     } else if (step === 2) {
       body = `
@@ -929,7 +1221,7 @@
         <div class="onb-body">
           <div class="group">
             <div class="field"><label for="oarrive">도착 목표</label><input type="time" id="oarrive" value="${esc(s.arrive)}" step="60" required></div>
-            <div class="field"><span class="label">준비 시간</span>${prepStepper('oprep', s.prep)}</div>
+            <div class="field"><span class="label">준비 시간</span>${prepStepper('oprep')}</div>
           </div>
         </div>
         <div class="onb-actions">
@@ -953,7 +1245,7 @@
     }
     view.innerHTML = `<div class="onb">${body}</div>`;
 
-    view.querySelectorAll('input[name="oroute"]').forEach(inp => inp.addEventListener('change', () => save({ routeId: inp.value })));
+    if (step === 1) bindCommuteFields('onb-stop');
     const arrive = view.querySelector('#oarrive');
     if (arrive) arrive.addEventListener('change', () => { if (/^\d{2}:\d{2}$/.test(arrive.value)) save({ arrive: arrive.value }); });
     const prep = view.querySelector('#oprep');
@@ -962,6 +1254,7 @@
 
     const act = (name, fn) => { const b = view.querySelector(`[data-act="${name}"]`); if (b) b.addEventListener('click', fn); };
     act('next', () => {
+      if (step === 1 && !carMode() && !pickDone('onb-stop')) { toast('도착 정류장을 골라 주세요'); return; }
       if (step === 2 && arrive && !/^\d{2}:\d{2}$/.test(arrive.value)) { toast('도착 시각을 넣어 주세요'); return; }
       S.step = step + 1; render(); window.scrollTo(0, 0);
     });

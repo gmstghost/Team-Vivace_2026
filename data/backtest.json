@@ -8,9 +8,9 @@
     {
       "id": "A",
       "name": "평소 알람 그대로",
-      "late_rate_bad": 0.671,
-      "late_rate_severe": 0.903,
-      "late_rate_clear": 0.107,
+      "late_rate_bad": 0.675,
+      "late_rate_severe": 0.908,
+      "late_rate_clear": 0.105,
       "early_min_bad": 0.0,
       "early_min_mild": 0.0,
       "early_min_severe": 0.0,
@@ -19,9 +19,9 @@
     {
       "id": "B",
       "name": "눈·비 오면 20분 일찍",
-      "late_rate_bad": 0.103,
-      "late_rate_severe": 0.256,
-      "late_rate_clear": 0.107,
+      "late_rate_bad": 0.329,
+      "late_rate_severe": 0.66,
+      "late_rate_clear": 0.105,
       "early_min_bad": 20.0,
       "early_min_mild": 20.0,
       "early_min_severe": 20.0,
@@ -30,17 +30,60 @@
     {
       "id": "C",
       "name": "몇 분 일찍? (AI)",
-      "late_rate_bad": 0.123,
-      "late_rate_severe": 0.069,
-      "late_rate_clear": 0.104,
-      "early_min_bad": 15.6,
-      "early_min_mild": 6.5,
-      "early_min_severe": 31.3,
-      "early_min_clear": 0.1
+      "late_rate_bad": 0.094,
+      "late_rate_severe": 0.07,
+      "late_rate_clear": 0.086,
+      "early_min_bad": 45.8,
+      "early_min_mild": 19.7,
+      "early_min_severe": 90.9,
+      "early_min_clear": 1.3
     }
   ],
+  "car": {
+    "n_trips": 4000,
+    "n_bad": 752,
+    "n_severe": 241,
+    "bad_rule": "눈 1cm 이상 쌓였거나 시간당 비 3mm 이상",
+    "severe_rule": "눈 7cm 이상 쌓였거나 시간당 비 10mm 이상",
+    "methods": [
+      {
+        "id": "A",
+        "name": "평소 알람 그대로",
+        "late_rate_bad": 0.749,
+        "late_rate_severe": 0.954,
+        "late_rate_clear": 0.122,
+        "early_min_bad": 0.0,
+        "early_min_mild": 0.0,
+        "early_min_severe": 0.0,
+        "early_min_clear": 0.0
+      },
+      {
+        "id": "B",
+        "name": "눈·비 오면 20분 일찍",
+        "late_rate_bad": 0.133,
+        "late_rate_severe": 0.39,
+        "late_rate_clear": 0.122,
+        "early_min_bad": 20.0,
+        "early_min_mild": 20.0,
+        "early_min_severe": 20.0,
+        "early_min_clear": 0.0
+      },
+      {
+        "id": "C",
+        "name": "몇 분 일찍? (AI)",
+        "late_rate_bad": 0.114,
+        "late_rate_severe": 0.087,
+        "late_rate_clear": 0.12,
+        "early_min_bad": 19.3,
+        "early_min_mild": 8.6,
+        "early_min_severe": 42.0,
+        "early_min_clear": 0.0
+      }
+    ],
+    "period": "합성 데이터 (실제 겨울 날씨 비율로 뽑은 검증용 이동 기록)"
+  },
   "synthetic": true,
   "period": "합성 데이터 (실제 겨울 날씨 비율로 뽑은 검증용 이동 기록)",
-  "created_at": "2026-12-12 16:30",
-  "model_version": "20261212-1630-synthetic"
+  "created_at": "2026-12-12 21:56",
+  "model_version": "20261212-2156-synthetic"
 }

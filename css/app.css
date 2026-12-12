@@ -182,6 +182,15 @@ body.no-tabs #view { padding-bottom: calc(var(--safe-b) + 24px); }
 .wx tbody tr:last-child td.is-depart { border-radius: 0 0 12px 12px; box-shadow: inset 1.5px 0 0 var(--accent), inset -1.5px -1.5px 0 var(--accent); }
 .wx .dep { display: block; font-size: 12px; font-weight: 700; color: var(--accent); }
 .src { margin-top: 10px; font-size: 13px; color: var(--mute); }
+
+/* 홈 맨 아래: 이 알람을 만든 데이터 */
+.data-strip { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.data-strip li {
+  display: flex; flex-direction: column; gap: 4px; padding: 12px 10px; border-radius: 14px;
+  background: var(--surface); border: 1px solid var(--line); min-width: 0;
+}
+.data-strip b { font-size: 18px; font-weight: 750; color: var(--accent); font-variant-numeric: tabular-nums; }
+.data-strip span { font-size: 12.5px; line-height: 1.35; color: var(--mute); overflow-wrap: anywhere; }
 .notice-flush .notice { margin: 12px 0 0; }
 
 .commute { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -268,11 +277,42 @@ body.no-tabs #view { padding-bottom: calc(var(--safe-b) + 24px); }
 .field:last-child { border-bottom: 0; }
 .field > label, .field > .label { display: block; font-weight: 650; margin-bottom: 8px; }
 .field .help { font-size: 14px; color: var(--mute); margin-top: 6px; }
-input[type="time"], input[type="url"], input[type="text"] {
+input[type="time"], input[type="url"], input[type="text"], input[type="search"] {
   width: 100%; min-height: 48px; padding: 0 14px; font-size: 18px; border-radius: 12px;
   border: 1.5px solid var(--line); background: var(--bg); color: var(--ink);
 }
 input[type="url"] { font-size: 16px; }
+select {
+  width: 100%; min-height: 48px; padding: 0 40px 0 14px; font-size: 18px; border-radius: 12px;
+  border: 1.5px solid var(--line); background: var(--bg); color: var(--ink); appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, var(--mute) 50%), linear-gradient(135deg, var(--mute) 50%, transparent 50%);
+  background-position: calc(100% - 20px) 50%, calc(100% - 14px) 50%; background-size: 6px 6px; background-repeat: no-repeat;
+}
+select:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+/* 출발·도착 정류장 → 자동으로 고른 버스 */
+.stop-pick { display: grid; gap: 12px; }
+.stop-pick label { display: block; font-size: 14px; color: var(--mute); margin-bottom: 4px; }
+.stop-field { position: relative; }
+.sugg {
+  position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 4px); margin: 0; padding: 4px; list-style: none;
+  max-height: 320px; overflow-y: auto; border-radius: 12px; background: var(--surface);
+  box-shadow: 0 8px 24px rgb(0 0 0 / .25), inset 0 0 0 1px var(--line);
+}
+.sugg li { display: flex; justify-content: space-between; align-items: center; gap: 10px; min-height: 48px; padding: 0 12px; border-radius: 8px; cursor: pointer; }
+.sugg li span { font-size: 13px; color: var(--mute); white-space: nowrap; }
+.sugg li[aria-selected="true"] { background: var(--accent-soft); }
+.sugg li.none { color: var(--mute); cursor: default; }
+.picked li.more { color: var(--mute); font-size: 14px; }
+.picked, .cands { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.picked li { display: flex; align-items: center; gap: 10px; font-size: 15px; }
+.cand {
+  display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; align-items: center;
+  padding: 12px 14px; border-radius: 14px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line);
+}
+.cand.on { box-shadow: inset 0 0 0 2px var(--accent); background: var(--accent-soft); }
+.cand-main b { font-size: 18px; font-variant-numeric: tabular-nums; }
+.cand-sub { grid-column: 2; font-size: 14px; color: var(--mute); }
 input[type="time"] { font-variant-numeric: tabular-nums; max-width: 180px; }
 
 .stepper { display: inline-flex; align-items: center; gap: 4px; }
@@ -409,3 +449,4 @@ body.no-tabs .toast { bottom: calc(var(--safe-b) + 16px); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+.bus-chip[data-type="자가용"] { background: #5b4bb7; }

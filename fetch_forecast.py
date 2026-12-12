@@ -23,6 +23,7 @@ import os
 import re
 import shutil
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -63,12 +64,40 @@ def latest_base(now):
     return prev.replace(hour=23, minute=0, second=0, microsecond=0)
 
 
+class ApiHttpError(RuntimeError):
+    def __init__(self, code, body):
+        self.code = code
+        super().__init__(f"HTTP {code}: {body}")
+
+
+HTTP_HINTS = {
+    401: "인증키가 틀렸거나 등록되지 않았어요. 포털 마이페이지의 '일반 인증키'를 그대로 넣었는지 확인하세요.",
+    403: "이 인증키로 이 서비스를 쓸 권한이 없어요. 포털에서 '기상청_단기예보 ((구)_동네예보) 조회서비스'"
+         "(ASOS는 '기상청_지상(종관, ASOS) 시간자료 조회서비스')를 활용 신청했는지, 승인됐는지 확인하세요. "
+         "서비스마다 따로 신청해야 하고, 승인 직후 1~2시간은 403이 날 수 있어요.",
+    429: "호출이 너무 많아요. 잠시 뒤 다시 하거나 하루 호출 한도를 확인하세요.",
+}
+
+
+def encode_key(key):
+    """포털 키는 '인코딩'(%가 들어 있음)과 '디코딩' 두 가지. 인코딩 키를 또 인코딩하면 %가 %25로 바뀌어 키가 망가짐.
+    디코딩 키는 +, / 같은 글자가 있어 urlencode가 그대로 두면 깨지므로 직접 인코딩."""
+    key = key.strip()
+    return key if "%" in key else urllib.parse.quote(key, safe="")
+
+
 def call(url, params):
-    # 인증키에 +, / 같은 글자가 있어 urlencode가 그대로 두면 깨지므로 따로 인코딩
     key = params.pop("serviceKey")
-    q = "serviceKey=" + urllib.parse.quote(key, safe="") + "&" + urllib.parse.urlencode(params)
-    with urllib.request.urlopen(url + "?" + q, timeout=20) as r:
-        raw = r.read().decode("utf-8")
+    q = "serviceKey=" + encode_key(key) + "&" + urllib.parse.urlencode(params)
+    # Python 기본 User-Agent(Python-urllib)를 막는 서버가 있어 이름을 붙임
+    req = urllib.request.Request(url + "?" + q, headers={"User-Agent": "mbi-fetch-forecast", "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            raw = r.read().decode("utf-8")
+    except urllib.error.HTTPError as e:
+        # 서버가 보낸 이유를 보여 줌 (주소에는 인증키가 들어 있어서 출력하지 않음)
+        body = e.read().decode("utf-8", "replace").strip().replace("\n", " ")[:300]
+        raise ApiHttpError(e.code, body or e.reason) from None
     try:
         data = json.loads(raw)
     except json.JSONDecodeError:
@@ -81,11 +110,23 @@ def call(url, params):
     return items.get("item", []) if isinstance(items, dict) else []
 
 
-def fetch_vilage(key, base, nx, ny):
-    return call(VILAGE_URL, {
-        "serviceKey": key, "pageNo": 1, "numOfRows": 1000, "dataType": "JSON",
-        "base_date": base.strftime("%Y%m%d"), "base_time": base.strftime("%H00"), "nx": nx, "ny": ny,
-    })
+def fetch_vilage(key, base, nx, ny, rows=1000, max_pages=5):
+    """발표분에 따라 며칠 뒤까지 들어 있어 1000개를 넘기도 하므로, 꽉 찬 쪽이 오면 다음 쪽도 받음"""
+    items = []
+    for page in range(1, max_pages + 1):
+        try:
+            got = call(VILAGE_URL, {
+                "serviceKey": key, "pageNo": page, "numOfRows": rows, "dataType": "JSON",
+                "base_date": base.strftime("%Y%m%d"), "base_time": base.strftime("%H00"), "nx": nx, "ny": ny,
+            })
+        except RuntimeError as e:
+            if page > 1 and "API 오류 03" in str(e):   # 03 = 자료 없음: 앞쪽에서 딱 맞게 끝났음
+                break
+            raise
+        items += got
+        if len(got) < rows:
+            break
+    return items
 
 
 def fetch_snow_now(key, now, stn="108"):
@@ -168,7 +209,15 @@ def main():
     now = datetime.now(KST)
     base = latest_base(now)
     print(f"단기예보 {base:%Y-%m-%d %H:%M} 발표분, 격자 ({args.nx}, {args.ny})")
-    items = fetch_vilage(args.key, base, args.nx, args.ny)
+    try:
+        items = fetch_vilage(args.key, base, args.nx, args.ny)
+    except ApiHttpError as e:
+        key = args.key.strip()
+        print(f"단기예보를 받지 못했어요 — {e}", file=sys.stderr)
+        print(f"  인증키: {len(key)}자, {'인코딩 키(%가 들어 있음)' if '%' in key else '디코딩 키'}", file=sys.stderr)
+        sys.exit("  " + HTTP_HINTS.get(e.code, "공공데이터포털 서비스 상태와 인증키를 확인하세요."))
+    except (RuntimeError, OSError) as e:
+        sys.exit(f"단기예보를 받지 못했어요 — {e}")
     print(f"  예보 항목 {len(items)}개")
 
     if args.snow_now is not None:
