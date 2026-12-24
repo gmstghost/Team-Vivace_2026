@@ -1,56 +1,56 @@
 {
-  "issued": "2026-12-23 08:00",
-  "for_date": "2026-12-24",
+  "issued": "2026-12-24 08:00",
+  "for_date": "2026-12-25",
   "place": "서울 종로구 (60, 127)",
   "snow_now": 0.0,
   "hours": {
     "4": {
       "precip": 0.0,
       "snow": 0.0,
-      "temp": 3.0,
-      "pop": 0
+      "temp": 0.0,
+      "pop": 30
     },
     "5": {
       "precip": 0.0,
       "snow": 0.0,
-      "temp": 3.0,
+      "temp": 0.0,
       "pop": 30
     },
     "6": {
       "precip": 0.0,
       "snow": 0.0,
-      "temp": 2.0,
-      "pop": 0
+      "temp": 0.0,
+      "pop": 30
     },
     "7": {
       "precip": 0.0,
       "snow": 0.0,
-      "temp": 1.0,
-      "pop": 0
+      "temp": -1.0,
+      "pop": 30
     },
     "8": {
       "precip": 0.0,
       "snow": 0.0,
-      "temp": 1.0,
+      "temp": -1.0,
       "pop": 30
     },
     "9": {
       "precip": 0.0,
       "snow": 0.0,
-      "temp": 1.0,
-      "pop": 30
+      "temp": -1.0,
+      "pop": 20
     },
     "10": {
       "precip": 0.0,
       "snow": 0.0,
-      "temp": 2.0,
-      "pop": 30
+      "temp": 0.0,
+      "pop": 0
     },
     "11": {
       "precip": 0.0,
       "snow": 0.0,
-      "temp": 3.0,
-      "pop": 30
+      "temp": 1.0,
+      "pop": 0
     }
   }
 }
